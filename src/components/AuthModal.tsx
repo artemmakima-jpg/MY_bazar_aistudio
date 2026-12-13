@@ -11,8 +11,10 @@ import {
   tabSlideX,
   tapScale,
 } from '../lib/motion';
+import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
 import {MyBazarLogo} from './Logo';
 import {MotionButton, SvgCheckmark} from './MotionPrimitives';
+import {OverlayPortal} from './OverlayPortal';
 
 function GoogleGlyph() {
   return (
@@ -85,16 +87,8 @@ export function AuthModal() {
     }
   }, [authError]);
 
-  useEffect(() => {
-    if (!authModalOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeAuthModal();
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [authModalOpen, closeAuthModal]);
+  useScrollLock(authModalOpen);
+  useEscapeKey(authModalOpen, closeAuthModal);
 
   const switchTab = (nextTab: AuthModalTab) => {
     setTab(nextTab);
@@ -117,57 +111,61 @@ export function AuthModal() {
   const strength = useMemo(() => getPasswordStrengthRatio(password), [password]);
 
   return (
-    <AnimatePresence>
-      {authModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="auth-modal-title"
-        >
-          <motion.div
-            variants={fadeIn}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="fixed inset-0 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs overflow-hidden"
-            onClick={closeAuthModal}
-          >
-            {/* Two slowly drifting soft blurred circles in auth backdrop (#80) */}
-            {!shouldReduceMotion && (
-              <>
-                <motion.div
-                  aria-hidden="true"
-                  animate={{x: [-24, 32, -24], y: [-18, 22, -18], scale: [1, 1.06, 1]}}
-                  transition={{duration: 18, repeat: Infinity, ease: 'easeInOut'}}
-                  className="pointer-events-none absolute -top-20 -left-16 w-80 h-80 rounded-full bg-[var(--brand)]/20 blur-3xl"
-                />
-                <motion.div
-                  aria-hidden="true"
-                  animate={{x: [24, -30, 24], y: [18, -24, 18], scale: [1, 1.08, 1]}}
-                  transition={{duration: 18, repeat: Infinity, ease: 'easeInOut', delay: 2}}
-                  className="pointer-events-none absolute -bottom-24 -right-16 w-96 h-96 rounded-full bg-sky-400/20 blur-3xl"
-                />
-              </>
-            )}
-          </motion.div>
-
-          {/* Form card (#72 scale 0.97 -> 1, opacity) */}
-          <motion.div
-            variants={modalFormScaleIn}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="relative z-10 w-full max-w-[430px] rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] p-6 sm:p-7 shadow-2xl shadow-slate-900/15 dark:shadow-black/50"
-          >
-            <MotionButton
-              type="button"
+    <OverlayPortal>
+      <AnimatePresence>
+        {authModalOpen && (
+          <div key="auth-modal-portal" className="contents">
+            <motion.div
+              variants={fadeIn}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="fixed inset-0 z-[var(--z-backdrop)] bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs overflow-hidden touch-none"
               onClick={closeAuthModal}
-              aria-label="Закрыть окно входа"
-              className="absolute top-4 right-4 p-2 rounded-full text-slate-400 [@media(hover:hover)]:hover:text-slate-700 dark:[@media(hover:hover)]:hover:text-slate-200 [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              <X className="w-5 h-5" />
-            </MotionButton>
+              {/* Two slowly drifting soft blurred circles in auth backdrop (#80) */}
+              {!shouldReduceMotion && (
+                <>
+                  <motion.div
+                    aria-hidden="true"
+                    animate={{x: [-24, 32, -24], y: [-18, 22, -18], scale: [1, 1.06, 1]}}
+                    transition={{duration: 18, repeat: Infinity, ease: 'easeInOut'}}
+                    className="pointer-events-none absolute -top-20 -left-16 w-80 h-80 rounded-full bg-[var(--brand)]/20 blur-3xl"
+                  />
+                  <motion.div
+                    aria-hidden="true"
+                    animate={{x: [24, -30, 24], y: [18, -24, 18], scale: [1, 1.08, 1]}}
+                    transition={{duration: 18, repeat: Infinity, ease: 'easeInOut', delay: 2}}
+                    className="pointer-events-none absolute -bottom-24 -right-16 w-96 h-96 rounded-full bg-sky-400/20 blur-3xl"
+                  />
+                </>
+              )}
+            </motion.div>
+
+            <div
+              className="fixed inset-0 z-[var(--z-overlay)] flex items-center justify-center p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pointer-events-none"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="auth-modal-title"
+            >
+              {/* Form card (#72 scale 0.97 -> 1, opacity) */}
+              <motion.div
+                variants={modalFormScaleIn}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="pointer-events-auto relative w-full max-w-[430px] max-h-[calc(100dvh-1.5rem-env(safe-area-inset-bottom))] rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl shadow-slate-900/15 dark:shadow-black/50 flex flex-col overflow-hidden"
+              >
+                <MotionButton
+                  type="button"
+                  onClick={closeAuthModal}
+                  aria-label="Закрыть окно входа"
+                  className="absolute top-3.5 right-3.5 z-10 p-2 rounded-full text-slate-400 [@media(hover:hover)]:hover:text-slate-700 dark:[@media(hover:hover)]:hover:text-slate-200 [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </MotionButton>
+
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-7">
 
             <div className="flex flex-col items-center text-center">
               <MyBazarLogo />
@@ -506,9 +504,12 @@ export function AuthModal() {
                 {tab === 'register' ? 'Регистрация через Google' : 'Войти через Google'}
               </span>
             </MotionButton>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+                </div>
+              </motion.div>
+            </div>
+          </div>
+        )}
+      </AnimatePresence>
+    </OverlayPortal>
   );
 }

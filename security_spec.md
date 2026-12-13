@@ -6,8 +6,10 @@
 - Every user-submitted listing in `/products/{productId}` MUST start with `is_active == false`, `sellerUid == request.auth.uid`, `createdAt == request.time`, and an atomic sibling `/products/{productId}/private/contact` document verified via `existsAfter()`.
 - Public visitors can ONLY read `/products/{productId}` documents where `is_active == true`.
 - Seller phone numbers (`seller_phone`) live exclusively in `/products/{productId}/private/contact` and are readable ONLY by Admins/Owner or the listing creator.
-- Non-admin users cannot approve listings (`is_active: true`) or mutate other users' listings or orders.
+- Non-admin users cannot approve listings (`is_active: true`), unpublish/restore listings (`status: 'unpublished'` / `'active'`), edit or extend admin-unpublished listings, or mutate other users' listings or orders.
+- Only verified admins can unpublish a listing (requiring `is_active == false`, `status == 'unpublished'`, and a non-empty `unpublishReason`) or restore it (`is_active == true`, `status == 'active'`).
 - User favorites live in `/users/{userId}/favorites/{productId}` and are strictly readable/writable only by `request.auth.uid == userId`, validating that the target product document exists.
+- Product thumbnails live in `thumb` on `/products/{productId}` (<= 150 KB), and full-resolution photos live in `/products/{productId}/photos/{photoId}` (<= 850 KB), inheriting parent product visibility (`active & !unpublished`, seller, or admin) and writable only by the listing seller (when not unpublished) or admin.
 
 ## 2. Dirty Dozen Attack Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated write to `/products/fake-1`
@@ -22,3 +24,7 @@
 10. Creating `/products/p3` without atomic `/products/p3/private/contact` document
 11. User reading another user's `/orders/{orderId}`
 12. User mutating `uid` or `createdAt` on `/users/{userId}` update
+13. Seller trying to restore or edit/extend their own admin-unpublished `/products/unpub-1`
+14. Non-admin trying to unpublish a listing (`status: 'unpublished'`) or approve without admin role
+15. Buyer trying to decrement stock on an unpublished listing during checkout
+16. Non-admin/non-owner reading or writing `/products/pending-1/photos/photo-0`

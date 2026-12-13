@@ -45,8 +45,8 @@ export function Footer() {
 
   return (
     <>
-      <footer className="relative z-10 overflow-hidden border-t season-footer mt-16 pb-24 md:pb-12">
-        <div className="relative z-10 max-w-[1280px] mx-auto px-4 sm:px-6 py-12">
+      <footer className="relative z-[var(--z-content)] overflow-hidden border-t season-footer mt-16 pb-24 md:pb-12">
+        <div className="relative z-[1] max-w-[1280px] mx-auto px-4 sm:px-6 py-12">
           <motion.div
             variants={stagger(0.08)}
             initial="hidden"
@@ -139,25 +139,31 @@ export function Footer() {
           </div>
         </div>
 
-        {/* Subtle Winter Snowdrift SVG at Footer Base */}
+        {/* Winter Snowdrift SVG at Footer Base */}
         {siteStyle === 'winter' && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 sm:h-10 overflow-hidden select-none"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-10 sm:h-12 overflow-hidden select-none"
           >
             <svg
-              viewBox="0 0 1440 44"
+              viewBox="0 0 1440 48"
               preserveAspectRatio="none"
               className="w-full h-full"
               fill="none"
             >
               <path
-                d="M0 28 C180 12 360 36 560 22 C760 8 980 34 1180 18 C1310 8 1390 18 1440 24 L1440 44 L0 44 Z"
-                className="fill-sky-100/80 dark:fill-sky-300/15"
+                d="M0 28 C180 10 360 38 560 20 C760 4 980 34 1180 16 C1310 6 1390 18 1440 24 L1440 48 L0 48 Z"
+                className="fill-sky-200/85 dark:fill-sky-400/20"
               />
               <path
-                d="M0 34 C240 20 460 40 720 26 C980 14 1220 38 1440 28 L1440 44 L0 44 Z"
-                className="fill-white/95 dark:fill-sky-100/20"
+                d="M0 35 C240 18 460 42 720 25 C980 12 1220 39 1440 27 L1440 48 L0 48 Z"
+                className="fill-white dark:fill-sky-100/28"
+              />
+              <path
+                d="M0 35 C240 18 460 42 720 25 C980 12 1220 39 1440 27"
+                stroke="#7DD3FC"
+                strokeOpacity="0.65"
+                strokeWidth="1.5"
               />
             </svg>
           </div>
@@ -167,7 +173,7 @@ export function Footer() {
       {/* Scroll to Top Button (#70) with Tooltip (#128) */}
       <AnimatePresence>
         {showScrollTop && (
-          <div className="fixed bottom-20 md:bottom-6 right-4 z-30">
+          <div className="fixed bottom-20 md:bottom-6 right-4 z-[var(--z-season-front)]">
             <MotionTooltip content="Наверх" position="top">
               <motion.button
                 type="button"

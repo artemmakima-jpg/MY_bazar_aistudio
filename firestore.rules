@@ -82,8 +82,9 @@ service cloud.firestore {
       ]) &&
         data.keys().hasOnly([
           'id', 'title', 'price', 'oldPrice', 'currency', 'categoryId', 'categoryName',
-          'imageUrl', 'description', 'sellerName', 'sellerUid', 'stock', 'condition',
-          'deliveryText', 'is_active', 'hasSellerPhone', 'createdAt', 'expiresAt'
+          'imageUrl', 'thumb', 'description', 'sellerName', 'sellerUid', 'stock', 'condition',
+          'deliveryText', 'is_active', 'status', 'unpublishReason', 'unpublishedAt', 'unpublishedBy',
+          'hasSellerPhone', 'createdAt', 'expiresAt'
         ]) &&
         data.id is string && data.id == productId && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
@@ -93,6 +94,7 @@ service cloud.firestore {
         data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 80 && data.categoryId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80 &&
         (!data.keys().hasAny(['imageUrl']) || (data.imageUrl is string && data.imageUrl.size() <= 500)) &&
+        (!data.keys().hasAny(['thumb']) || (data.thumb is string && data.thumb.size() <= 150000)) &&
         data.description is string && data.description.size() >= 10 && data.description.size() <= 3000 &&
         data.sellerName is string && data.sellerName.size() >= 2 && data.sellerName.size() <= 80 &&
         data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 && data.sellerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -100,6 +102,19 @@ service cloud.firestore {
         (data.condition == 'new' || data.condition == 'used') &&
         (!data.keys().hasAny(['deliveryText']) || (data.deliveryText is string && data.deliveryText.size() <= 200)) &&
         data.is_active is bool &&
+        (!data.keys().hasAny(['status']) || data.status == 'pending' || data.status == 'active' || data.status == 'unpublished') &&
+        (!data.keys().hasAny(['status']) || data.status != 'active' || data.is_active == true) &&
+        (!data.keys().hasAny(['status']) || data.status != 'pending' || data.is_active == false) &&
+        (!data.keys().hasAny(['status']) || data.status != 'unpublished' || (
+          data.is_active == false &&
+          data.keys().hasAny(['unpublishReason']) &&
+          data.unpublishReason is string &&
+          data.unpublishReason.size() >= 1 &&
+          data.unpublishReason.size() <= 500
+        )) &&
+        (!data.keys().hasAny(['unpublishReason']) || (data.unpublishReason is string && data.unpublishReason.size() >= 1 && data.unpublishReason.size() <= 500)) &&
+        (!data.keys().hasAny(['unpublishedAt']) || data.unpublishedAt is timestamp) &&
+        (!data.keys().hasAny(['unpublishedBy']) || (data.unpublishedBy is string && data.unpublishedBy.size() >= 1 && data.unpublishedBy.size() <= 128 && data.unpublishedBy.matches('^[a-zA-Z0-9_\\-]+$'))) &&
         data.hasSellerPhone is bool &&
         data.createdAt is timestamp &&
         (!data.keys().hasAny(['expiresAt']) || data.expiresAt is timestamp);
@@ -112,6 +127,22 @@ service cloud.firestore {
         data.sellerName is string && data.sellerName.size() >= 2 && data.sellerName.size() <= 80 &&
         data.seller_phone is string && data.seller_phone.size() >= 7 && data.seller_phone.size() <= 30 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidProductPhoto(data, photoId) {
+      return data.keys().hasAll(['id', 'url', 'order', 'sellerUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'url', 'order', 'sellerUid', 'createdAt']) &&
+        data.id is string && data.id == photoId && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.url is string && data.url.size() >= 10 && data.url.size() <= 850000 &&
+        data.order is number && data.order >= 0 && data.order <= 20 &&
+        data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 && data.sellerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp;
+    }
+
+    function canReadProductData(pData) {
+      return (pData.is_active == true && (!pData.keys().hasAny(['status']) || pData.status != 'unpublished')) ||
+        (isSignedIn() && pData.sellerUid == request.auth.uid) ||
+        isAdmin();
     }
 
     function isValidOrder(data) {
@@ -251,14 +282,14 @@ service cloud.firestore {
       allow delete: if isValidId(categoryId) && isAdmin();
     }
 
-    // Products collection (public reads restricted strictly to is_active == true)
+    // Products collection (public reads restricted strictly to active, non-unpublished listings)
     match /products/{productId} {
       allow get: if isValidId(productId) && (
-        existing().is_active == true ||
+        (existing().is_active == true && (!existing().keys().hasAny(['status']) || existing().status != 'unpublished')) ||
         (isSignedIn() && existing().sellerUid == request.auth.uid) ||
         isAdmin()
       );
-      allow list: if existing().is_active == true ||
+      allow list: if (existing().is_active == true && (!existing().keys().hasAny(['status']) || existing().status != 'unpublished')) ||
         (isSignedIn() && existing().sellerUid == request.auth.uid) ||
         isAdmin();
 
@@ -271,13 +302,15 @@ service cloud.firestore {
           (
             incoming().sellerUid == request.auth.uid &&
             incoming().is_active == false &&
+            (!incoming().keys().hasAny(['status']) || incoming().status == 'pending') &&
+            !incoming().keys().hasAny(['unpublishReason', 'unpublishedAt', 'unpublishedBy']) &&
             incoming().hasSellerPhone == true &&
             existsAfter(/databases/$(database)/documents/products/$(productId)/private/contact)
           ) ||
           isAdmin()
         );
 
-      // Tiered update: Admins can approve/update any field; sellers can edit own listings; buyers can only decrement stock on purchase
+      // Tiered update: Admins can approve/unpublish/restore/update; sellers can edit non-unpublished own listings without restoring; buyers can only decrement stock on active items
       allow update: if isValidId(productId) &&
         isSignedIn() &&
         isValidProduct(incoming(), productId) &&
@@ -286,17 +319,28 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().hasSellerPhone == existing().hasSellerPhone &&
         (
-          isAdmin() ||
+          (
+            isAdmin() &&
+            (!incoming().keys().hasAny(['unpublishedAt']) || (existing().keys().hasAny(['unpublishedAt']) && incoming().unpublishedAt == existing().unpublishedAt) || incoming().unpublishedAt == request.time) &&
+            (!incoming().keys().hasAny(['unpublishedBy']) || (existing().keys().hasAny(['unpublishedBy']) && incoming().unpublishedBy == existing().unpublishedBy) || incoming().unpublishedBy == request.auth.uid)
+          ) ||
           (
             existing().sellerUid == request.auth.uid &&
+            (!existing().keys().hasAny(['status']) || existing().status != 'unpublished') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'price', 'categoryId', 'categoryName', 'description',
-              'stock', 'condition', 'expiresAt', 'is_active'
+              'thumb', 'imageUrl', 'stock', 'condition', 'expiresAt', 'is_active', 'status'
             ]) &&
-            (incoming().is_active == existing().is_active || incoming().is_active == false)
+            (incoming().is_active == existing().is_active || incoming().is_active == false) &&
+            (
+              (!incoming().keys().hasAny(['status']) && !existing().keys().hasAny(['status'])) ||
+              (existing().keys().hasAny(['status']) && incoming().keys().hasAny(['status']) && incoming().status == existing().status) ||
+              (incoming().keys().hasAny(['status']) && incoming().status == 'pending' && incoming().is_active == false)
+            )
           ) ||
           (
             existing().is_active == true &&
+            (!existing().keys().hasAny(['status']) || existing().status == 'active') &&
             incoming().diff(existing()).affectedKeys().hasOnly(['stock']) &&
             incoming().stock is number &&
             incoming().stock >= 0 &&
@@ -323,6 +367,43 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           existsAfter(/databases/$(database)/documents/products/$(productId));
         allow delete: if isValidId(productId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/products/$(productId)).data.sellerUid == request.auth.uid)
+        );
+      }
+
+      // Full-resolution compressed photos subcollection (gated by parent product visibility & ownership)
+      match /photos/{photoId} {
+        allow get: if isValidId(productId) && isValidId(photoId) &&
+          canReadProductData(get(/databases/$(database)/documents/products/$(productId)).data);
+        allow list: if isValidId(productId) &&
+          canReadProductData(get(/databases/$(database)/documents/products/$(productId)).data);
+        allow create: if isValidId(productId) && isValidId(photoId) &&
+          isSignedIn() &&
+          isValidProductPhoto(incoming(), photoId) &&
+          incoming().createdAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              incoming().sellerUid == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/products/$(productId)).data.sellerUid == request.auth.uid &&
+              (!getAfter(/databases/$(database)/documents/products/$(productId)).data.keys().hasAny(['status']) || getAfter(/databases/$(database)/documents/products/$(productId)).data.status != 'unpublished')
+            )
+          );
+        allow update: if isValidId(productId) && isValidId(photoId) &&
+          isSignedIn() &&
+          isValidProductPhoto(incoming(), photoId) &&
+          incoming().id == existing().id &&
+          (incoming().createdAt == request.time || incoming().createdAt == existing().createdAt) &&
+          (
+            isAdmin() ||
+            (
+              incoming().sellerUid == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/products/$(productId)).data.sellerUid == request.auth.uid &&
+              (!getAfter(/databases/$(database)/documents/products/$(productId)).data.keys().hasAny(['status']) || getAfter(/databases/$(database)/documents/products/$(productId)).data.status != 'unpublished')
+            )
+          );
+        allow delete: if isValidId(productId) && isValidId(photoId) && (
           isAdmin() ||
           (isSignedIn() && get(/databases/$(database)/documents/products/$(productId)).data.sellerUid == request.auth.uid)
         );

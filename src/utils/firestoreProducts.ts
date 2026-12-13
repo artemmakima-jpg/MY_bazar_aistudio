@@ -83,6 +83,29 @@ export function mapFirestoreProduct(id: string, data: DocumentData): Product {
 
   const normalizedCat = normalizeProductCategory(data.categoryId, data.categoryName);
 
+  const rawImg =
+    (typeof data.thumb === 'string' && data.thumb.trim()) ||
+    (Array.isArray(data.photos) && typeof data.photos[0] === 'string' && data.photos[0].trim()) ||
+    (typeof data.imageUrl === 'string' ? data.imageUrl : undefined);
+
+  const photosList = Array.isArray(data.photos)
+    ? data.photos.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()))
+    : undefined;
+
+  const rawStatus =
+    data.status === 'pending' || data.status === 'active' || data.status === 'unpublished'
+      ? data.status
+      : undefined;
+  const unpublishReason =
+    typeof data.unpublishReason === 'string' && data.unpublishReason.trim()
+      ? data.unpublishReason.trim()
+      : undefined;
+  const unpublishedAtIso = parseIsoOrTimestamp(data.unpublishedAt);
+  const unpublishedBy =
+    typeof data.unpublishedBy === 'string' && data.unpublishedBy.trim()
+      ? data.unpublishedBy.trim()
+      : undefined;
+
   return {
     id: typeof data.id === 'string' ? data.id : id,
     title: typeof data.title === 'string' ? data.title : '',
@@ -91,7 +114,9 @@ export function mapFirestoreProduct(id: string, data: DocumentData): Product {
     currency: 'UZS',
     categoryId: normalizedCat.categoryId,
     categoryName: normalizedCat.categoryName,
-    imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+    imageUrl: rawImg,
+    thumb: typeof data.thumb === 'string' ? data.thumb : undefined,
+    photos: photosList,
     description: typeof data.description === 'string' ? data.description : '',
     sellerName: typeof data.sellerName === 'string' ? data.sellerName : '',
     sellerUid: typeof data.sellerUid === 'string' ? data.sellerUid : undefined,
@@ -101,6 +126,10 @@ export function mapFirestoreProduct(id: string, data: DocumentData): Product {
     createdAt: createdAtIso,
     expiresAt: expiresAtIso,
     is_active: typeof data.is_active === 'boolean' ? data.is_active : true,
+    status: rawStatus,
+    unpublishReason,
+    unpublishedAt: unpublishedAtIso,
+    unpublishedBy,
     hasSellerPhone: Boolean(data.hasSellerPhone),
   };
 }

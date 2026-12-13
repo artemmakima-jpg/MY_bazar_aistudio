@@ -16,9 +16,18 @@ import {
   Sun,
   User,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {AnimatePresence, motion, useReducedMotion} from 'motion/react';
-import {useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import {Link, NavLink, useLocation, useNavigate, useSearchParams} from 'react-router-dom';
 import {useAuth} from '../context/AuthContext';
 import {useCart} from '../context/CartContext';
@@ -37,9 +46,11 @@ import {
   tapScale,
   useCanHover,
 } from '../lib/motion';
+import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
 import {CustomSelect} from './CustomSelect';
 import {MyBazarLogo} from './Logo';
 import {MotionTooltip} from './MotionPrimitives';
+import {OverlayPortal} from './OverlayPortal';
 
 const SEARCH_HINTS = [
   'Поиск товаров на MyBazar...',
@@ -48,9 +59,46 @@ const SEARCH_HINTS = [
   'Мебель и товары для дома...',
 ];
 
+const GARLAND_BULB_PALETTE = [
+  {glass: '#EF4444', core: '#FCA5A5', glow: 'rgba(239, 68, 68, 0.72)'},
+  {glass: '#F59E0B', core: '#FEF08A', glow: 'rgba(245, 158, 11, 0.78)'},
+  {glass: '#10B981', core: '#A7F3D0', glow: 'rgba(16, 185, 129, 0.68)'},
+  {glass: '#0EA5E9', core: '#BAE6FD', glow: 'rgba(14, 165, 233, 0.72)'},
+  {glass: '#F97316', core: '#FED7AA', glow: 'rgba(249, 115, 22, 0.72)'},
+];
+
+const GARLAND_BULBS = Array.from({length: 6}, (_, swagIdx) => {
+  const x0 = swagIdx * 240;
+  return [0.22, 0.5, 0.78].map((t, posIdx) => {
+    const idx = swagIdx * 3 + posIdx;
+    const x = x0 + t * 240;
+    const y = (1 - t) * (1 - t) * 1 + 2 * t * (1 - t) * 27 + t * t * 1;
+    const palette = GARLAND_BULB_PALETTE[(idx + swagIdx) % GARLAND_BULB_PALETTE.length];
+    return {
+      idx,
+      posIdx,
+      leftPct: (x / 1440) * 100,
+      topPx: y,
+      palette,
+      duration: `${(2.4 + ((idx * 7) % 13) * 0.14).toFixed(2)}s`,
+      delay: `-${(((idx * 5) % 11) * 0.31).toFixed(2)}s`,
+    };
+  });
+}).flat();
+
 export function Header() {
   const {categories} = useCatalog();
   const {totalCount, lastAddedTitle, cartPulseTick, dismissAddedToast} = useCart();
+  const [prevCount, setPrevCount] = useState(totalCount);
+  const [countDir, setCountDir] = useState<1 | -1>(1);
+  const [countSeq, setCountSeq] = useState(0);
+
+  if (totalCount !== prevCount) {
+    setCountDir(totalCount > prevCount ? 1 : -1);
+    setPrevCount(totalCount);
+    setCountSeq((s) => s + 1);
+  }
+
   const {favoritesCount} = useFavorites();
   const {user, authBusy, isOwner, isAdmin, welcomeName, dismissWelcome, openAuthModal, signOutUser} =
     useAuth();
@@ -76,13 +124,27 @@ export function Header() {
   const [categorySelectOpen, setCategorySelectOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
+  const [profileMenuCoords, setProfileMenuCoords] = useState<{
+    top: number;
+    right: number;
+    maxWidth: number;
+    maxHeight: number;
+  } | null>(null);
+
   const profileWrapperRef = useRef<HTMLDivElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const searchTimerRef = useRef<number | null>(null);
   const scrolledRef = useRef(false);
   const scrollHiddenRef = useRef(false);
   const lastScrollYRef = useRef(typeof window !== 'undefined' ? Math.max(0, window.scrollY || 0) : 0);
   const rafIdRef = useRef<number | null>(null);
+
+  const closeProfileMenu = useCallback(() => setProfileMenuOpen(false), []);
+  const closeMobileDrawer = useCallback(() => setMobileDrawerOpen(false), []);
+  useScrollLock(mobileDrawerOpen);
+  useEscapeKey(profileMenuOpen, closeProfileMenu);
+  useEscapeKey(mobileDrawerOpen, closeMobileDrawer);
 
   const forceVisible =
     profileMenuOpen || categorySelectOpen || mobileDrawerOpen || searchFocused;
@@ -192,29 +254,53 @@ export function Header() {
     setMobileDrawerOpen(false);
     scrollHiddenRef.current = false;
     setScrollHidden(false);
-    lastScrollYRef.current = Math.max(0, window.scrollY || 0);
+    lastScrollYRef.current = 0;
+    window.scrollTo({top: 0, behavior: 'auto'});
   }, [location.pathname, searchParams]);
+
+  const updateProfileMenuCoords = useCallback(() => {
+    const trigger = profileWrapperRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const top = Math.max(margin, rect.bottom);
+    const maxWidth = Math.min(272, vw - margin * 2);
+    const right = Math.max(margin, Math.min(vw - rect.right, vw - maxWidth - margin));
+    const maxHeight = Math.max(180, vh - top - margin * 2);
+    setProfileMenuCoords({top, right, maxWidth, maxHeight});
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!profileMenuOpen) {
+      setProfileMenuCoords(null);
+      return;
+    }
+    updateProfileMenuCoords();
+    const onViewportChange = () => updateProfileMenuCoords();
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [profileMenuOpen, updateProfileMenuCoords]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
       if (
         profileWrapperRef.current &&
-        !profileWrapperRef.current.contains(event.target as Node)
+        !profileWrapperRef.current.contains(target) &&
+        (!profileMenuRef.current || !profileMenuRef.current.contains(target))
       ) {
         setProfileMenuOpen(false);
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setProfileMenuOpen(false);
-        setMobileDrawerOpen(false);
-      }
-    };
     document.addEventListener('mousedown', handleOutsideClick);
-    document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
-      document.removeEventListener('keydown', handleKeyDown);
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
       }
@@ -274,7 +360,7 @@ export function Header() {
             setScrollHidden(false);
           }
         }}
-        className={`sticky top-0 z-40 border-b ${
+        className={`sticky top-0 z-[var(--z-header)] border-b ${
           headerVisible ? 'pointer-events-auto' : 'pointer-events-none'
         } ${
           scrolled
@@ -282,8 +368,58 @@ export function Header() {
             : 'season-header'
         }`}
       >
+        {/* Uneven Snow Caps on Header (top cornice + bottom ledge) */}
+        {siteStyle === 'winter' && (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute inset-x-0 top-0 h-3 sm:h-3.5 overflow-hidden z-[1]"
+            >
+              <svg
+                viewBox="0 0 1440 16"
+                preserveAspectRatio="none"
+                className="w-full h-full"
+                fill="none"
+              >
+                <path
+                  d="M0 0 L1440 0 L1440 7 C1390 13 1345 4 1285 9 C1225 14 1175 5 1110 8 C1045 12 990 15 920 8 C860 3 800 13 735 10 C675 7 625 4 560 11 C495 16 440 6 375 9 C310 13 255 5 190 10 C125 14 65 6 0 10 Z"
+                  className="fill-white/95 dark:fill-sky-100/85"
+                />
+                <path
+                  d="M0 10 C65 6 125 14 190 10 C255 5 310 13 375 9 C440 6 495 16 560 11 C625 4 675 7 735 10 C800 13 860 3 920 8 C990 15 1045 12 1110 8 C1175 5 1225 14 1285 9 C1345 4 1390 13 1440 7"
+                  stroke="#7DD3FC"
+                  strokeOpacity="0.65"
+                  strokeWidth="1.4"
+                />
+              </svg>
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute inset-x-0 bottom-0 h-2.5 overflow-hidden z-[1]"
+            >
+              <svg
+                viewBox="0 0 1440 12"
+                preserveAspectRatio="none"
+                className="w-full h-full"
+                fill="none"
+              >
+                <path
+                  d="M0 12 L0 6 C55 2 115 9 180 5 C245 1 305 8 370 4 C435 1 495 9 565 5 C635 1 695 8 765 5 C835 2 895 9 965 4 C1035 0 1095 8 1165 5 C1235 2 1295 8 1365 4 C1400 2 1422 4 1440 6 L1440 12 Z"
+                  className="fill-white/90 dark:fill-sky-200/30"
+                />
+                <path
+                  d="M0 6 C55 2 115 9 180 5 C245 1 305 8 370 4 C435 1 495 9 565 5 C635 1 695 8 765 5 C835 2 895 9 965 4 C1035 0 1095 8 1165 5 C1235 2 1295 8 1365 4 C1400 2 1422 4 1440 6"
+                  stroke="#BAE6FD"
+                  strokeOpacity="0.8"
+                  strokeWidth="1.1"
+                />
+              </svg>
+            </div>
+          </>
+        )}
+
         {/* Unified Top Navbar with Integrated Search */}
-        <div className="max-w-[1280px] mx-auto px-2.5 sm:px-6 h-16 md:h-[68px] flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-5">
+        <div className="relative z-[2] max-w-[1280px] mx-auto px-2.5 sm:px-6 h-16 md:h-[68px] flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-5">
           <div className="flex items-center gap-4 lg:gap-5 shrink-0">
             <Link
               to="/"
@@ -529,21 +665,38 @@ export function Header() {
                 </motion.span>
               </motion.button>
 
-              <AnimatePresence>
-                {profileMenuOpen && (
-                  <motion.div
-                    variants={dropdownScaleIn}
-                    initial="hidden"
-                    animate="visible"
-                    exit="exit"
-                    style={{transformOrigin: 'top right'}}
-                    className="absolute right-0 top-full pt-2 z-50"
-                  >
-                    <div
-                      role="menu"
-                      aria-label="Меню профиля"
-                      className="w-[272px] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-xl overflow-hidden"
+              <OverlayPortal>
+                <AnimatePresence>
+                  {profileMenuOpen && (
+                    <motion.div
+                      ref={profileMenuRef}
+                      variants={dropdownScaleIn}
+                      initial="hidden"
+                      animate="visible"
+                      exit="exit"
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === 'mouse') openProfileMenu();
+                      }}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType === 'mouse') scheduleCloseProfileMenu();
+                      }}
+                      style={{
+                        position: 'fixed',
+                        top: profileMenuCoords?.top ?? 64,
+                        right: profileMenuCoords?.right ?? 8,
+                        transformOrigin: 'top right',
+                      }}
+                      className="z-[var(--z-popover)] pt-2"
                     >
+                      <div
+                        role="menu"
+                        aria-label="Меню профиля"
+                        style={{
+                          width: profileMenuCoords?.maxWidth ?? 272,
+                          maxHeight: profileMenuCoords?.maxHeight,
+                        }}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-xl overflow-y-auto overscroll-contain"
+                      >
                       {/* MyBazar Profile Header with Hover Ring Avatar */}
                       <div className="px-4 py-4 bg-gradient-to-r from-[var(--brand-soft)] to-white dark:to-[#111827] border-b border-slate-100 dark:border-slate-800 flex items-center gap-3">
                         <motion.div
@@ -781,10 +934,11 @@ export function Header() {
                           <span>Выйти</span>
                         </motion.button>
                       </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </OverlayPortal>
             </div>
           )}
 
@@ -815,22 +969,34 @@ export function Header() {
                   <ShoppingBag className="w-4 h-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
                 </motion.span>
                 <span className="hidden lg:inline">Корзина</span>
-                <AnimatePresence mode="popLayout" initial={false}>
-                  <motion.span
-                    key={totalCount}
-                    initial={
-                      shouldReduceMotion
-                        ? {opacity: 0}
-                        : {scale: totalCount === 1 ? 0 : 0.65, y: -3, opacity: 0}
-                    }
-                    animate={{scale: 1, y: 0, opacity: 1}}
-                    exit={{scale: 0.6, opacity: 0}}
-                    transition={SPRINGS.bouncy}
-                    className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[var(--brand)] text-white text-xs font-bold tabular-nums"
-                  >
-                    {totalCount}
-                  </motion.span>
-                </AnimatePresence>
+                <span className="relative inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[var(--brand)] text-white text-xs font-bold tabular-nums overflow-hidden">
+                  <AnimatePresence mode="popLayout" initial={false} custom={countDir}>
+                    <motion.span
+                      key={countSeq}
+                      custom={countDir}
+                      variants={{
+                        enter: (dir: 1 | -1) =>
+                          shouldReduceMotion
+                            ? {opacity: 0}
+                            : {y: dir > 0 ? 8 : -8, scale: 0.85, opacity: 0},
+                        center: {y: 0, scale: 1, opacity: 1},
+                        exit: (dir: 1 | -1) =>
+                          shouldReduceMotion
+                            ? {opacity: 0}
+                            : {y: dir > 0 ? -8 : 8, scale: 0.85, opacity: 0},
+                      }}
+                      initial="enter"
+                      animate="center"
+                      exit="exit"
+                      transition={
+                        shouldReduceMotion ? {duration: 0} : {duration: 0.18, ease: EASE_SMOOTH}
+                      }
+                      className="inline-block leading-none"
+                    >
+                      {totalCount}
+                    </motion.span>
+                  </AnimatePresence>
+                </span>
               </Link>
             </motion.div>
           </MotionTooltip>
@@ -892,7 +1058,7 @@ export function Header() {
       </div>
 
       {/* Mobile-only Compact Search Bar */}
-      <div className="md:hidden max-w-[1280px] mx-auto px-3 pb-3 pt-0.5">
+      <div className="relative z-[2] md:hidden max-w-[1280px] mx-auto px-3 pb-3 pt-0.5">
         <motion.form
           onSubmit={handleSearch}
           role="search"
@@ -963,7 +1129,7 @@ export function Header() {
         </motion.form>
       </div>
 
-        {/* Winter Warm Garland Bulbs Under Header */}
+        {/* Winter Festive Garland: Curved Edge-to-Edge Wire & Large Multi-Colored Bulbs with Sockets */}
         <AnimatePresence>
           {siteStyle === 'winter' && (
             <motion.div
@@ -972,49 +1138,93 @@ export function Header() {
               animate={{opacity: 1}}
               exit={{opacity: 0}}
               transition={{duration: 0.45}}
-              className="pointer-events-none absolute left-0 right-0 top-full h-4 overflow-hidden select-none"
+              className="pointer-events-none select-none absolute left-0 right-0 top-full overflow-visible"
             >
-              <svg
-                viewBox="0 0 1200 18"
-                preserveAspectRatio="none"
-                className="w-full h-2.5 text-slate-400/45 dark:text-sky-200/25"
-                fill="none"
-              >
-                <path
-                  d="M0 1 Q60 12 120 1 T240 1 T360 1 T480 1 T600 1 T720 1 T840 1 T960 1 T1080 1 T1200 1"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                />
-              </svg>
-              <div className="max-w-[1280px] mx-auto px-4 sm:px-8 flex items-start justify-between -mt-1.5">
-                {[
-                  {d: '2.6s', delay: '-0.3s', hue: '#FDE68A'},
-                  {d: '3.4s', delay: '-1.7s', hue: '#FBBF24'},
-                  {d: '2.9s', delay: '-0.9s', hue: '#FEF3C7'},
-                  {d: '3.8s', delay: '-2.4s', hue: '#FCD34D'},
-                  {d: '2.4s', delay: '-1.2s', hue: '#FDE68A'},
-                  {d: '3.2s', delay: '-0.5s', hue: '#FEF3C7'},
-                  {d: '3.6s', delay: '-2.1s', hue: '#FBBF24'},
-                  {d: '2.7s', delay: '-1.4s', hue: '#FDE68A'},
-                  {d: '3.1s', delay: '-0.7s', hue: '#FEF3C7'},
-                  {d: '3.5s', delay: '-2.8s', hue: '#FCD34D'},
-                  {d: '2.5s', delay: '-1.9s', hue: '#FDE68A'},
-                  {d: '3.3s', delay: '-0.2s', hue: '#FBBF24'},
-                  {d: '2.8s', delay: '-1.1s', hue: '#FEF3C7'},
-                  {d: '3.7s', delay: '-2.6s', hue: '#FDE68A'},
-                ].map((bulb, i) => (
-                  <span
-                    key={i}
-                    className={`inline-block w-1.5 h-2 rounded-b-full ${
-                      shouldReduceMotion ? 'opacity-85' : 'winter-garland-bulb'
-                    } ${i % 2 === 1 ? 'hidden min-[420px]:inline-block' : ''}`}
-                    style={{
-                      backgroundColor: bulb.hue,
-                      boxShadow: `0 2px 7px 1px rgba(251, 191, 36, 0.55)`,
-                      animationDuration: bulb.d,
-                      animationDelay: bulb.delay,
-                    }}
+              {/* Curved Wire + Exact-Attached Glowing Bulbs */}
+              <div className="relative w-full h-[48px]">
+                <svg
+                  viewBox="0 0 1440 48"
+                  preserveAspectRatio="none"
+                  className="w-full h-[48px] block"
+                  fill="none"
+                >
+                  <path
+                    d="M0 1 Q120 27 240 1 Q360 27 480 1 Q600 27 720 1 Q840 27 960 1 Q1080 27 1200 1 Q1320 27 1440 1"
+                    stroke="#0F172A"
+                    strokeOpacity="0.85"
+                    strokeWidth="2.6"
                   />
+                  <path
+                    d="M0 1.9 Q120 27.9 240 1.9 Q360 27.9 480 1.9 Q600 27.9 720 1.9 Q840 27.9 960 1.9 Q1080 27.9 1200 1.9 Q1320 27.9 1440 1.9"
+                    stroke="#14532D"
+                    strokeOpacity="0.65"
+                    strokeWidth="1.4"
+                  />
+                </svg>
+
+                {GARLAND_BULBS.map((bulb) => (
+                  <div
+                    key={bulb.idx}
+                    style={{
+                      left: `${bulb.leftPct}%`,
+                      top: `${bulb.topPx - 2}px`,
+                    }}
+                    className={`absolute -translate-x-1/2 ${
+                      bulb.posIdx === 1 ? 'hidden sm:block' : ''
+                    }`}
+                  >
+                    <svg
+                      width="28"
+                      height="42"
+                      viewBox="0 0 28 42"
+                      fill="none"
+                      className={`w-[22px] h-[34px] sm:w-[28px] sm:h-[42px] overflow-visible ${
+                        shouldReduceMotion ? 'opacity-90' : 'winter-garland-bulb'
+                      }`}
+                      style={{
+                        animationDuration: bulb.duration,
+                        animationDelay: bulb.delay,
+                        filter: `drop-shadow(0 4px 8px ${bulb.palette.glow})`,
+                      }}
+                    >
+                      <defs>
+                        <radialGradient id={`gbulb-halo-${bulb.idx}`} cx="50%" cy="56%" r="50%">
+                          <stop offset="0%" stopColor={bulb.palette.core} stopOpacity="0.85" />
+                          <stop offset="45%" stopColor={bulb.palette.glass} stopOpacity="0.42" />
+                          <stop offset="100%" stopColor={bulb.palette.glass} stopOpacity="0" />
+                        </radialGradient>
+                        <radialGradient id={`gbulb-glass-${bulb.idx}`} cx="38%" cy="34%" r="68%">
+                          <stop offset="0%" stopColor="#FFFFFF" />
+                          <stop offset="28%" stopColor={bulb.palette.core} />
+                          <stop offset="85%" stopColor={bulb.palette.glass} />
+                          <stop offset="100%" stopColor={bulb.palette.glass} />
+                        </radialGradient>
+                      </defs>
+
+                      {/* Outer radial light halo */}
+                      <circle cx="14" cy="24" r="15" fill={`url(#gbulb-halo-${bulb.idx})`} />
+
+                      {/* Ribbed socket & brass collar attached directly to wire */}
+                      <rect x="12" y="0" width="4" height="3.5" rx="1.2" fill="#0F172A" />
+                      <rect x="9.5" y="3" width="9" height="6.5" rx="1.8" fill="#1E293B" />
+                      <line x1="10.2" y1="5.3" x2="17.8" y2="5.3" stroke="#475569" strokeWidth="1" />
+                      <rect x="9.8" y="8.8" width="8.4" height="2.4" rx="0.8" fill="#D97706" />
+
+                      {/* Large teardrop glass bulb */}
+                      <path
+                        d="M14 11 C19 11 21.5 16.5 21.5 21.2 C21.5 26.5 18 30.8 14 30.8 C10 30.8 6.5 26.5 6.5 21.2 C6.5 16.5 9 11 14 11 Z"
+                        fill={`url(#gbulb-glass-${bulb.idx})`}
+                      />
+                      {/* Specular glass reflection */}
+                      <path
+                        d="M10.5 16.2 C9.4 18.2 9.4 21 10.4 23.2"
+                        stroke="#FFFFFF"
+                        strokeOpacity="0.82"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </div>
                 ))}
               </div>
             </motion.div>
@@ -1023,27 +1233,27 @@ export function Header() {
       </motion.header>
 
       {/* Mobile Slide-Out Menu Drawer (#22 & #23) */}
-      <AnimatePresence>
-        {mobileDrawerOpen && (
-          <div className="fixed inset-0 z-50 md:hidden flex justify-end">
-            <motion.div
-              variants={fadeIn}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              onClick={() => setMobileDrawerOpen(false)}
-              className="fixed inset-0 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs"
-            />
-            <motion.nav
-              aria-label="Мобильное меню"
-              initial={shouldReduceMotion ? {opacity: 0} : {x: '100%'}}
-              animate={shouldReduceMotion ? {opacity: 1} : {x: 0}}
-              exit={shouldReduceMotion ? {opacity: 0} : {x: '100%'}}
-              transition={{duration: 0.26, ease: EASE_SMOOTH}}
-              className="relative z-10 w-72 max-w-[85vw] h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl p-5 flex flex-col justify-between overflow-y-auto"
-            >
-              <div>
-                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+      <OverlayPortal>
+        <AnimatePresence>
+          {mobileDrawerOpen && (
+            <div key="mobile-drawer-portal" className="contents md:hidden">
+              <motion.div
+                variants={fadeIn}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                onClick={() => setMobileDrawerOpen(false)}
+                className="fixed inset-0 z-[var(--z-backdrop)] md:hidden bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs touch-none"
+              />
+              <motion.nav
+                aria-label="Мобильное меню"
+                initial={shouldReduceMotion ? {opacity: 0} : {x: '100%'}}
+                animate={shouldReduceMotion ? {opacity: 1} : {x: 0}}
+                exit={shouldReduceMotion ? {opacity: 0} : {x: '100%'}}
+                transition={{duration: 0.26, ease: EASE_SMOOTH}}
+                className="fixed inset-y-0 right-0 z-[var(--z-overlay)] md:hidden w-72 max-w-[85vw] h-[100dvh] max-h-[100dvh] bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+              >
+                <div className="shrink-0 flex items-center justify-between px-5 pt-5 pb-4 border-b border-slate-100 dark:border-slate-800">
                   <Link
                     to="/"
                     onClick={handleLogoClick}
@@ -1052,163 +1262,177 @@ export function Header() {
                   >
                     <MyBazarLogo />
                   </Link>
+                  <button
+                    type="button"
+                    onClick={() => setMobileDrawerOpen(false)}
+                    aria-label="Закрыть меню"
+                    className="p-2 -mr-2 rounded-full text-slate-500 dark:text-slate-400 active:bg-slate-100 dark:active:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" aria-hidden="true" />
+                  </button>
                 </div>
 
-                <motion.div
-                  variants={stagger(0.04, 0.06)}
-                  initial="hidden"
-                  animate="visible"
-                  className="mt-4 flex flex-col gap-1 text-sm font-semibold text-slate-800 dark:text-slate-100"
-                >
-                  {[
-                    {to: '/', label: 'Главная', icon: Home},
-                    {to: '/catalog', label: 'Товары', icon: LayoutGrid},
-                    {to: '/favorites', label: 'Избранное', icon: Heart, badge: favoritesCount},
-                    {to: '/chat', label: 'Чат', icon: MessageCircle},
-                    {to: '/cart', label: 'Корзина', icon: ShoppingBag, badge: totalCount},
-                    {to: '/sell', label: 'Подать объявление', icon: Plus},
-                    {to: '/about', label: 'О магазине', icon: Info},
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <motion.div
-                        key={item.to}
-                        variants={staggerListItem}
-                        whileTap={tapScale}
-                      >
-                        <Link
-                          to={item.to}
-                          onClick={() => setMobileDrawerOpen(false)}
-                          className="flex items-center justify-between rounded-xl px-3 py-2.5 active:bg-[var(--brand-soft)] active:text-[var(--brand)] transition-colors"
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4">
+                  <motion.div
+                    variants={stagger(0.04, 0.06)}
+                    initial="hidden"
+                    animate="visible"
+                    className="flex flex-col gap-1 text-sm font-semibold text-slate-800 dark:text-slate-100"
+                  >
+                    {[
+                      {to: '/', label: 'Главная', icon: Home},
+                      {to: '/catalog', label: 'Товары', icon: LayoutGrid},
+                      {to: '/favorites', label: 'Избранное', icon: Heart, badge: favoritesCount},
+                      {to: '/chat', label: 'Чат', icon: MessageCircle},
+                      {to: '/cart', label: 'Корзина', icon: ShoppingBag, badge: totalCount},
+                      {to: '/sell', label: 'Подать объявление', icon: Plus},
+                      {to: '/about', label: 'О магазине', icon: Info},
+                    ].map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <motion.div
+                          key={item.to}
+                          variants={staggerListItem}
+                          whileTap={tapScale}
                         >
-                          <span className="inline-flex items-center gap-3">
-                            <Icon className="w-4 h-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
-                            <span>{item.label}</span>
-                          </span>
-                          {typeof item.badge === 'number' && item.badge > 0 && (
-                            <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] text-xs font-bold flex items-center justify-center tabular-nums">
-                              {item.badge}
+                          <Link
+                            to={item.to}
+                            onClick={() => setMobileDrawerOpen(false)}
+                            className="flex items-center justify-between rounded-xl px-3 py-2.5 active:bg-[var(--brand-soft)] active:text-[var(--brand)] transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-3">
+                              <Icon className="w-4 h-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                              <span>{item.label}</span>
                             </span>
-                          )}
-                        </Link>
-                      </motion.div>
-                    );
-                  })}
-                </motion.div>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-                  <button
-                    type="button"
-                    onClick={() => setColorMode('light')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold cursor-pointer ${
-                      colorMode === 'light'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    <Sun className="w-3.5 h-3.5 text-amber-500" />
-                    <span>Дневной</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setColorMode('dark')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold cursor-pointer ${
-                      colorMode === 'dark'
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Ночной</span>
-                  </button>
+                            {typeof item.badge === 'number' && item.badge > 0 && (
+                              <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] text-xs font-bold flex items-center justify-center tabular-nums">
+                                {item.badge}
+                              </span>
+                            )}
+                          </Link>
+                        </motion.div>
+                      );
+                    })}
+                  </motion.div>
                 </div>
-              </div>
-            </motion.nav>
-          </div>
-        )}
-      </AnimatePresence>
+
+                <div className="shrink-0 px-5 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setColorMode('light')}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold cursor-pointer ${
+                        colorMode === 'light'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Дневной</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColorMode('dark')}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold cursor-pointer ${
+                        colorMode === 'dark'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <Moon className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Ночной</span>
+                    </button>
+                  </div>
+                </div>
+              </motion.nav>
+            </div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
 
       {/* Spring Cart Toast Notification with Bottom Timer Bar (#62) */}
-      <AnimatePresence>
-        {lastAddedTitle && (
-          <motion.div
-            key={lastAddedTitle}
-            role="status"
-            aria-live="polite"
-            initial={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 44, y: -12, scale: 0.95}}
-            animate={{opacity: 1, x: 0, y: 0, scale: 1}}
-            exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 32, scale: 0.94}}
-            transition={SPRINGS.snappy}
-            className="fixed top-[var(--toast-top,5rem)] right-4 z-50 max-w-xs w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] px-4 py-3 shadow-xl overflow-hidden transition-[top] duration-300 ease-out"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[var(--brand)]">Добавлено в корзину</p>
-                <p className="text-sm text-slate-800 dark:text-slate-100 truncate">
-                  {lastAddedTitle}
-                </p>
-              </div>
-              <Link
-                to="/cart"
-                onClick={dismissAddedToast}
-                className="rounded-full bg-[var(--brand-solid)] [@media(hover:hover)]:hover:bg-[var(--brand-solid-hover)] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0"
-              >
-                Открыть
-              </Link>
-            </div>
+      <OverlayPortal>
+        <AnimatePresence>
+          {lastAddedTitle && (
             <motion.div
-              initial={{scaleX: 1}}
-              animate={{scaleX: 0}}
-              transition={{duration: 2.8, ease: 'linear'}}
-              style={{transformOrigin: 'left'}}
-              className="absolute bottom-0 inset-x-0 h-[3px] bg-[var(--brand)]"
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+              key={lastAddedTitle}
+              role="status"
+              aria-live="polite"
+              initial={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 44, y: -12, scale: 0.95}}
+              animate={{opacity: 1, x: 0, y: 0, scale: 1}}
+              exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 32, scale: 0.94}}
+              transition={SPRINGS.snappy}
+              className="fixed top-[var(--toast-top,5rem)] right-4 z-[var(--z-toast)] max-w-xs w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] px-4 py-3 shadow-xl overflow-hidden transition-[top] duration-300 ease-out"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--brand)]">Добавлено в корзину</p>
+                  <p className="text-sm text-slate-800 dark:text-slate-100 truncate">
+                    {lastAddedTitle}
+                  </p>
+                </div>
+                <Link
+                  to="/cart"
+                  onClick={dismissAddedToast}
+                  className="rounded-full bg-[var(--brand-solid)] [@media(hover:hover)]:hover:bg-[var(--brand-solid-hover)] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                >
+                  Открыть
+                </Link>
+              </div>
+              <motion.div
+                initial={{scaleX: 1}}
+                animate={{scaleX: 0}}
+                transition={{duration: 2.8, ease: 'linear'}}
+                style={{transformOrigin: 'left'}}
+                className="absolute bottom-0 inset-x-0 h-[3px] bg-[var(--brand)]"
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
       {/* Welcome Toast after Auth (#78) */}
-      <AnimatePresence>
-        {welcomeName && (
-          <motion.div
-            key={`welcome-${welcomeName}`}
-            role="status"
-            aria-live="polite"
-            onClick={dismissWelcome}
-            initial={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 44, y: -12, scale: 0.95}}
-            animate={{opacity: 1, x: 0, y: 0, scale: 1}}
-            exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 32, scale: 0.94}}
-            transition={SPRINGS.snappy}
-            className={`fixed right-4 z-50 max-w-xs w-[calc(100vw-2rem)] rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-[#111827] px-4 py-3 shadow-xl overflow-hidden cursor-pointer transition-[top] duration-300 ease-out ${
-              lastAddedTitle
-                ? 'top-[var(--welcome-toast-top,9.5rem)]'
-                : 'top-[var(--toast-top,5rem)]'
-            }`}
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                <User className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                  Добро пожаловать
-                </p>
-                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  Здравствуйте, {welcomeName}!
-                </p>
-              </div>
-            </div>
+      <OverlayPortal>
+        <AnimatePresence>
+          {welcomeName && (
             <motion.div
-              initial={{scaleX: 1}}
-              animate={{scaleX: 0}}
-              transition={{duration: 3.2, ease: 'linear'}}
-              style={{transformOrigin: 'left'}}
-              className="absolute bottom-0 inset-x-0 h-[3px] bg-emerald-500"
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+              key={`welcome-${welcomeName}`}
+              role="status"
+              aria-live="polite"
+              onClick={dismissWelcome}
+              initial={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 44, y: -12, scale: 0.95}}
+              animate={{opacity: 1, x: 0, y: 0, scale: 1}}
+              exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 32, scale: 0.94}}
+              transition={SPRINGS.snappy}
+              className={`fixed right-4 z-[var(--z-toast)] max-w-xs w-[calc(100vw-2rem)] rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-[#111827] px-4 py-3 shadow-xl overflow-hidden cursor-pointer transition-[top] duration-300 ease-out ${
+                lastAddedTitle
+                  ? 'top-[var(--welcome-toast-top,9.5rem)]'
+                  : 'top-[var(--toast-top,5rem)]'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <User className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    Добро пожаловать
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    Здравствуйте, {welcomeName}!
+                  </p>
+                </div>
+              </div>
+              <motion.div
+                initial={{scaleX: 1}}
+                animate={{scaleX: 0}}
+                transition={{duration: 3.2, ease: 'linear'}}
+                style={{transformOrigin: 'left'}}
+                className="absolute bottom-0 inset-x-0 h-[3px] bg-emerald-500"
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </>
   );
 }

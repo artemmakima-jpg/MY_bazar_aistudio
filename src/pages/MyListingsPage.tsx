@@ -1,18 +1,22 @@
 import {
   collection,
+  deleteField,
   doc,
   getDocs,
   limit,
   query,
+  serverTimestamp,
   Timestamp,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Ban,
   CalendarClock,
   Check,
   Clock,
+  ImagePlus,
   Loader2,
   Package,
   Pencil,
@@ -23,11 +27,12 @@ import {
   X,
 } from 'lucide-react';
 import {AnimatePresence, motion, useInView, useReducedMotion} from 'motion/react';
-import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent} from 'react';
 import {Link} from 'react-router-dom';
 import {CustomSelect} from '../components/CustomSelect';
 import {EmptyState} from '../components/EmptyState';
 import {FadeImage, MotionButton, ShimmerBlock} from '../components/MotionPrimitives';
+import {OverlayPortal} from '../components/OverlayPortal';
 import {useAuth} from '../context/AuthContext';
 import {useCatalog} from '../context/CatalogContext';
 import {db, handleFirestoreError, OperationType} from '../firebase';
@@ -44,6 +49,7 @@ import {
   tapScale,
   useCanHover,
 } from '../lib/motion';
+import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
 import type {Product} from '../types/marketplace';
 import {formatUzs, sanitizeImageUrl} from '../utils/format';
 import {
@@ -52,8 +58,17 @@ import {
   isProductExpired,
   mapFirestoreProduct,
 } from '../utils/firestoreProducts';
+import {processProductPhotoFile} from '../utils/productPhotos';
 
 const HIGHLIGHT_LISTING_KEY = 'mybazar_highlighted_listing_id';
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_PHOTOS_COUNT = 5;
+
+interface EditPhotoEntry {
+  key: string;
+  file: File;
+  previewUrl: string;
+}
 
 /* Pulsing amber dot on moderation badge gated by viewport visibility (#98) */
 function ModerationPulseDot({pulse = true}: {pulse?: boolean}) {
@@ -105,9 +120,43 @@ export function MyListingsPage() {
   const [editCondition, setEditCondition] = useState<'new' | 'used'>('new');
   const [editStock, setEditStock] = useState('1');
   const [editDescription, setEditDescription] = useState('');
+  const [editPhotoEntries, setEditPhotoEntries] = useState<EditPhotoEntry[]>([]);
+  const [editPhotoError, setEditPhotoError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editShakeTick, setEditShakeTick] = useState(0);
+
+  const savingEditRef = useRef(false);
+  const editPhotoEntriesRef = useRef<EditPhotoEntry[]>([]);
+
+  useEffect(() => {
+    editPhotoEntriesRef.current = editPhotoEntries;
+  }, [editPhotoEntries]);
+
+  useEffect(() => {
+    return () => {
+      for (const entry of editPhotoEntriesRef.current) {
+        URL.revokeObjectURL(entry.previewUrl);
+      }
+    };
+  }, []);
+
+  const clearEditPhotos = useCallback(() => {
+    for (const entry of editPhotoEntriesRef.current) {
+      URL.revokeObjectURL(entry.previewUrl);
+    }
+    setEditPhotoEntries([]);
+    setEditPhotoError(null);
+  }, []);
+
+  const closeEditDrawer = useCallback(() => {
+    if (savingEditRef.current) return;
+    clearEditPhotos();
+    setEditingItem(null);
+  }, [clearEditPhotos]);
+
+  useScrollLock(Boolean(editingItem));
+  useEscapeKey(Boolean(editingItem), closeEditDrawer);
 
   useEffect(() => {
     if (!highlightedId) return;
@@ -156,6 +205,8 @@ export function MyListingsPage() {
   }, [authReady, user, loadMyListings]);
 
   const startEditing = (item: Product) => {
+    if (item.status === 'unpublished') return;
+    clearEditPhotos();
     setEditingItem(item);
     setEditTitle(item.title);
     setEditCategory(item.categoryId || categories[0]?.id || 'other');
@@ -166,10 +217,42 @@ export function MyListingsPage() {
     setEditError(null);
   };
 
+  const handleEditPhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setEditPhotoError(null);
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const incoming = Array.from(files).slice(0, MAX_PHOTOS_COUNT);
+    for (const file of incoming) {
+      if (!file.type.startsWith('image/')) {
+        setEditPhotoError('Можно загрузить только файл изображения (JPG, PNG, WEBP, GIF).');
+        e.target.value = '';
+        return;
+      }
+      if (file.size > MAX_PHOTO_BYTES) {
+        setEditPhotoError('Размер изображения превышает 5 МБ. Выберите файл поменьше.');
+        e.target.value = '';
+        return;
+      }
+    }
+
+    clearEditPhotos();
+    const nextEntries: EditPhotoEntry[] = incoming.map((file) => ({
+      key: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setEditPhotoEntries(nextEntries);
+    e.target.value = '';
+  };
+
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingItem || !user) return;
+    if (!editingItem || !user || editingItem.status === 'unpublished' || savingEditRef.current) {
+      return;
+    }
     setEditError(null);
+    setEditPhotoError(null);
 
     const trimmedTitle = editTitle.trim();
     const trimmedDesc = editDescription.trim();
@@ -201,10 +284,44 @@ export function MyListingsPage() {
       categories.find((c) => c.id === editCategory || c.slug === editCategory) ??
       categories[categories.length - 1];
 
+    savingEditRef.current = true;
     setSavingEdit(true);
-    const productPath = `products/${editingItem.id}`;
+    const productId = editingItem.id;
+    const productPath = `products/${productId}`;
+
     try {
-      await updateDoc(doc(db, 'products', editingItem.id), {
+      const processedPhotos =
+        editPhotoEntries.length > 0
+          ? await Promise.all(editPhotoEntries.map((entry) => processProductPhotoFile(entry.file)))
+          : null;
+
+      const batch = writeBatch(db);
+      const productRef = doc(db, 'products', productId);
+
+      if (processedPhotos && processedPhotos.length > 0) {
+        const existingPhotosSnap = await getDocs(
+          query(collection(db, 'products', productId, 'photos'), limit(25)),
+        );
+        const nextIds = new Set(processedPhotos.map((_, idx) => `photo-${idx}`));
+        for (const existingDoc of existingPhotosSnap.docs) {
+          if (!nextIds.has(existingDoc.id)) {
+            batch.delete(existingDoc.ref);
+          }
+        }
+
+        processedPhotos.forEach((photo, idx) => {
+          const photoId = `photo-${idx}`;
+          batch.set(doc(db, 'products', productId, 'photos', photoId), {
+            id: photoId,
+            url: photo.full,
+            order: idx,
+            sellerUid: user.uid,
+            createdAt: serverTimestamp(),
+          });
+        });
+      }
+
+      batch.update(productRef, {
         title: trimmedTitle,
         price: Math.round(numericPrice),
         categoryId: matchedCat.id,
@@ -212,10 +329,24 @@ export function MyListingsPage() {
         condition: editCondition,
         stock: numericStock,
         description: trimmedDesc,
+        ...(processedPhotos && processedPhotos.length > 0
+          ? {
+              thumb: processedPhotos[0].thumb,
+              ...(editingItem.imageUrl ? {imageUrl: deleteField()} : {}),
+            }
+          : {}),
       });
+
+      await batch.commit();
+
+      const nextThumb =
+        processedPhotos && processedPhotos.length > 0
+          ? processedPhotos[0].thumb
+          : editingItem.thumb;
+
       setListings((prev) =>
         prev.map((p) =>
-          p.id === editingItem.id
+          p.id === productId
             ? {
                 ...p,
                 title: trimmedTitle,
@@ -225,14 +356,25 @@ export function MyListingsPage() {
                 condition: editCondition,
                 stock: numericStock,
                 description: trimmedDesc,
+                ...(processedPhotos && processedPhotos.length > 0
+                  ? {
+                      thumb: nextThumb,
+                      imageUrl: nextThumb,
+                    }
+                  : {}),
               }
             : p,
         ),
       );
-      setHighlightedId(editingItem.id);
+      setHighlightedId(productId);
+      clearEditPhotos();
       setEditingItem(null);
     } catch (err) {
-      setEditError('Не удалось сохранить изменения.');
+      setEditError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'Не удалось сохранить изменения.',
+      );
       setEditShakeTick((n) => n + 1);
       try {
         handleFirestoreError(err, OperationType.UPDATE, productPath);
@@ -240,12 +382,13 @@ export function MyListingsPage() {
         // Error surfaced cleanly via editError
       }
     } finally {
+      savingEditRef.current = false;
       setSavingEdit(false);
     }
   };
 
   const handleExtend14Days = async (item: Product) => {
-    if (!user) return;
+    if (!user || item.status === 'unpublished') return;
     setBusyId(item.id);
     setError(null);
     const nextExpiry = create14DayExpiryDate();
@@ -272,16 +415,17 @@ export function MyListingsPage() {
   };
 
   const handleToggleActive = async (item: Product) => {
-    if (!user || !item.is_active) return;
+    if (!user || !item.is_active || item.status === 'unpublished') return;
     setBusyId(item.id);
     setError(null);
     const productPath = `products/${item.id}`;
     try {
       await updateDoc(doc(db, 'products', item.id), {
         is_active: false,
+        status: 'pending',
       });
       setListings((prev) =>
-        prev.map((p) => (p.id === item.id ? {...p, is_active: false} : p)),
+        prev.map((p) => (p.id === item.id ? {...p, is_active: false, status: 'pending'} : p)),
       );
     } catch (err) {
       setError('Не удалось снять объявление с публикации');
@@ -302,6 +446,16 @@ export function MyListingsPage() {
     const productPath = `products/${item.id}`;
     try {
       const batch = writeBatch(db);
+      try {
+        const photosSnap = await getDocs(
+          query(collection(db, 'products', item.id, 'photos'), limit(25)),
+        );
+        for (const photoDoc of photosSnap.docs) {
+          batch.delete(photoDoc.ref);
+        }
+      } catch {
+        // Ignore if photos subcollection is empty or absent
+      }
       batch.delete(doc(db, 'products', item.id, 'private', 'contact'));
       batch.delete(doc(db, 'products', item.id));
       await batch.commit();
@@ -358,6 +512,10 @@ export function MyListingsPage() {
       </div>
     );
   }
+
+  const editPreviewSrc =
+    editPhotoEntries[0]?.previewUrl ??
+    (editingItem ? sanitizeImageUrl(editingItem.thumb || editingItem.imageUrl) : null);
 
   return (
     <motion.div
@@ -441,7 +599,7 @@ export function MyListingsPage() {
         >
           <AnimatePresence mode="popLayout">
             {listings.map((item, idx) => {
-              const safeImg = sanitizeImageUrl(item.imageUrl);
+              const safeImg = sanitizeImageUrl(item.thumb || item.imageUrl);
               const expired = isProductExpired(item);
               const remainingDays = getRemainingListingDays(item);
               const isBusy = busyId === item.id;
@@ -449,6 +607,7 @@ export function MyListingsPage() {
                 ? new Date(item.expiresAt).toLocaleDateString('ru-RU')
                 : null;
 
+              const isUnpublished = item.status === 'unpublished';
               const isHighlighted = highlightedId === item.id;
 
               return (
@@ -457,31 +616,34 @@ export function MyListingsPage() {
                   layout
                   variants={idx < 12 ? staggerItem : undefined}
                   exit={{opacity: 0, x: 48, transition: {duration: 0.2}}}
-                  className={`season-card relative rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row gap-5 items-start transition-colors duration-300 ${
+                  className={`season-card card-focus-shell group relative cursor-pointer rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row gap-5 items-start transition-colors duration-300 [@media(hover:hover)]:hover:border-slate-300 dark:[@media(hover:hover)]:hover:border-slate-700 ${
                     isHighlighted
                       ? 'border-[var(--brand)] ring-4 ring-[var(--brand)]/20'
                       : ''
                   }`}
                 >
-                  <Link
-                    to={`/product/${encodeURIComponent(item.id)}`}
-                    className="w-full lg:w-44 aspect-[4/3] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0"
-                  >
+                  <div className="w-full lg:w-44 aspect-[4/3] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                     {safeImg ? (
                       <FadeImage
                         src={safeImg}
                         alt={item.title}
                         referrerPolicy="no-referrer"
+                        fallback={<Package className="w-8 h-8 text-slate-400" aria-hidden="true" />}
                         className="w-full h-full object-cover"
                       />
                     ) : (
                       <Package className="w-8 h-8 text-slate-400" aria-hidden="true" />
                     )}
-                  </Link>
+                  </div>
 
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                      {!item.is_active ? (
+                      {isUnpublished ? (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-red-600 dark:text-red-400 transition-colors">
+                          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Снято</span>
+                        </span>
+                      ) : !item.is_active ? (
                         <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400 transition-colors">
                           <ModerationPulseDot pulse={idx < 2} />
                           <Clock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -498,7 +660,7 @@ export function MyListingsPage() {
                           <span>Опубликовано · осталось {remainingDays} дн.</span>
                         </span>
                       )}
-                      {expiryFormatted && (
+                      {expiryFormatted && !isUnpublished && (
                         <span className="text-slate-400 dark:text-slate-500 tabular-nums">
                           до {expiryFormatted}
                         </span>
@@ -529,7 +691,7 @@ export function MyListingsPage() {
 
                     <Link
                       to={`/product/${encodeURIComponent(item.id)}`}
-                      className="block font-display text-lg font-bold text-slate-900 dark:text-slate-100 hover:text-[var(--brand)] transition-colors truncate"
+                      className="card-stretched-link block font-display text-lg font-bold text-slate-900 dark:text-slate-100 [@media(hover:hover)]:hover:text-[var(--brand)] [@media(hover:hover)]:group-hover:text-[var(--brand)] transition-colors truncate after:absolute after:inset-0 after:z-[1] after:content-[''] after:rounded-2xl"
                     >
                       {item.title}
                     </Link>
@@ -541,38 +703,52 @@ export function MyListingsPage() {
                     <p className="text-sm text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
                       {item.description}
                     </p>
+
+                    {isUnpublished && (
+                      <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 px-3.5 py-2 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                        <span className="font-semibold">Причина: </span>
+                        <span>{item.unpublishReason || 'Снято администратором'}</span>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="w-full lg:w-auto flex flex-wrap lg:flex-col gap-2 shrink-0 pt-2 lg:pt-0">
-                    <MotionButton
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => startEditing(item)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[var(--brand)]/50 hover:bg-[var(--brand-soft)] px-4 py-2 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:text-[var(--brand)] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                    >
-                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Редактировать</span>
-                    </MotionButton>
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative z-10 w-full lg:w-auto flex flex-wrap lg:flex-col gap-2 shrink-0 pt-2 lg:pt-0"
+                  >
+                    {!isUnpublished && (
+                      <>
+                        <MotionButton
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => startEditing(item)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[var(--brand)]/50 hover:bg-[var(--brand-soft)] px-4 py-2 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:text-[var(--brand)] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Редактировать</span>
+                        </MotionButton>
 
-                    <MotionButton
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleExtend14Days(item)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[var(--brand-soft)] hover:bg-[var(--brand-solid)] text-[var(--brand)] hover:text-white px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                    >
-                      <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Продлить 14 дн.</span>
-                    </MotionButton>
+                        <MotionButton
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleExtend14Days(item)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[var(--brand-soft)] hover:bg-[var(--brand-solid)] text-[var(--brand)] hover:text-white px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Продлить 14 дн.</span>
+                        </MotionButton>
 
-                    {item.is_active && (
-                      <MotionButton
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleToggleActive(item)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                      >
-                        <span>Снять с показа</span>
-                      </MotionButton>
+                        {item.is_active && (
+                          <MotionButton
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleActive(item)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <span>Снять с показа</span>
+                          </MotionButton>
+                        )}
+                      </>
                     )}
 
                     {confirmDeleteId === item.id ? (
@@ -615,52 +791,53 @@ export function MyListingsPage() {
       )}
 
       {/* Edit Listing Right Slide-Over Panel (#117) */}
-      <AnimatePresence>
-        {editingItem && (
-          <div
-            className="fixed inset-0 z-50 flex justify-end"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="edit-listing-title"
-          >
-            <motion.div
-              variants={fadeIn}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className="fixed inset-0 bg-slate-900/45 dark:bg-black/65 backdrop-blur-sm"
-              onClick={() => setEditingItem(null)}
-            />
-            <motion.div
-              variants={shouldReduceMotion ? fadeIn : slideOverRight}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className="relative z-10 w-full max-w-lg h-full border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] p-6 sm:p-7 shadow-2xl overflow-y-auto"
-            >
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
-                <h2
-                  id="edit-listing-title"
-                  className="font-display text-lg font-extrabold text-slate-900 dark:text-slate-50"
-                >
-                  Редактировать объявление
-                </h2>
-                <MotionButton
-                  type="button"
-                  onClick={() => setEditingItem(null)}
-                  aria-label="Закрыть окно редактирования"
-                  className="p-2 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </MotionButton>
-              </div>
-
-              <motion.form
-                key={editShakeTick}
-                animate={editShakeTick > 0 ? shakeX : undefined}
-                onSubmit={handleSaveEdit}
-                className="mt-5 space-y-4"
+      <OverlayPortal>
+        <AnimatePresence>
+          {editingItem && (
+            <div key="edit-listing-portal" className="contents">
+              <motion.div
+                variants={fadeIn}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="fixed inset-0 z-[var(--z-backdrop)] bg-slate-900/45 dark:bg-black/65 backdrop-blur-sm touch-none"
+                onClick={closeEditDrawer}
+              />
+              <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="edit-listing-title"
+                variants={shouldReduceMotion ? fadeIn : slideOverRight}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="fixed inset-y-0 right-0 z-[var(--z-overlay)] w-full max-w-lg h-[100dvh] max-h-[100dvh] border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl flex flex-col overflow-hidden"
               >
+                <div className="shrink-0 flex items-center justify-between px-5 sm:px-7 py-4 border-b border-slate-100 dark:border-slate-800">
+                  <h2
+                    id="edit-listing-title"
+                    className="font-display text-lg font-extrabold text-slate-900 dark:text-slate-50"
+                  >
+                    Редактировать объявление
+                  </h2>
+                  <MotionButton
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={closeEditDrawer}
+                    aria-label="Закрыть окно редактирования"
+                    className="p-2 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  >
+                    <X className="w-5 h-5" />
+                  </MotionButton>
+                </div>
+
+                <motion.form
+                  key={editShakeTick}
+                  animate={editShakeTick > 0 ? shakeX : undefined}
+                  onSubmit={handleSaveEdit}
+                  className="flex-1 min-h-0 flex flex-col"
+                >
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-7 py-5 space-y-4">
                 <div>
                   <label
                     htmlFor="edit-title"
@@ -678,6 +855,69 @@ export function MyListingsPage() {
                     onChange={(e) => setEditTitle(e.target.value)}
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15"
                   />
+                </div>
+
+                <div>
+                  <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Фотография товара
+                  </span>
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-3 flex items-center gap-3.5">
+                    <div className="w-20 h-16 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                      {editPreviewSrc ? (
+                        <FadeImage
+                          src={editPreviewSrc}
+                          alt={editTitle || editingItem.title}
+                          referrerPolicy="no-referrer"
+                          fallback={<Package className="w-6 h-6 text-slate-400" aria-hidden="true" />}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Package className="w-6 h-6 text-slate-400" aria-hidden="true" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                        {editPhotoEntries.length > 0
+                          ? editPhotoEntries.length > 1
+                            ? `Выбрано фото: ${editPhotoEntries.length}`
+                            : editPhotoEntries[0].file.name
+                          : 'Текущее фото'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          htmlFor="edit-photo-input"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:border-[var(--brand)] hover:text-[var(--brand)] px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Заменить фото</span>
+                          <input
+                            id="edit-photo-input"
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            disabled={savingEdit}
+                            onChange={handleEditPhotoChange}
+                            className="sr-only"
+                          />
+                        </label>
+                        {editPhotoEntries.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={savingEdit}
+                            onClick={clearEditPhotos}
+                            className="text-xs font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer disabled:opacity-50"
+                          >
+                            Сбросить
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {editPhotoError && (
+                    <p role="alert" className="mt-1.5 text-xs font-medium text-red-600 dark:text-red-400">
+                      {editPhotoError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -805,28 +1045,32 @@ export function MyListingsPage() {
                   )}
                 </AnimatePresence>
 
-                <div className="flex items-center justify-end gap-2.5 pt-2">
-                  <MotionButton
-                    type="button"
-                    onClick={() => setEditingItem(null)}
-                    className="rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    Отмена
-                  </MotionButton>
-                  <MotionButton
-                    type="submit"
-                    disabled={savingEdit}
-                    className="inline-flex items-center gap-2 rounded-full bg-[var(--brand-solid)] hover:bg-[var(--brand-solid-hover)] disabled:opacity-60 text-white px-6 py-2.5 text-sm font-semibold cursor-pointer"
-                  >
-                    {savingEdit && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-                    <span>{savingEdit ? 'Сохранение...' : 'Сохранить'}</span>
-                  </MotionButton>
-                </div>
-              </motion.form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+                  </div>
+
+                  <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#111827] px-5 sm:px-7 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] flex items-center justify-end gap-2.5">
+                    <MotionButton
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={closeEditDrawer}
+                      className="rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                    >
+                      Отмена
+                    </MotionButton>
+                    <MotionButton
+                      type="submit"
+                      disabled={savingEdit}
+                      className="inline-flex items-center gap-2 rounded-full bg-[var(--brand-solid)] hover:bg-[var(--brand-solid-hover)] disabled:opacity-60 text-white px-6 py-2.5 text-sm font-semibold cursor-pointer"
+                    >
+                      {savingEdit && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                      <span>{savingEdit ? 'Сохранение...' : 'Сохранить'}</span>
+                    </MotionButton>
+                  </div>
+                </motion.form>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </motion.div>
   );
 }

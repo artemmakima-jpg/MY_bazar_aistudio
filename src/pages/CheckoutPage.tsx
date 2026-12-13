@@ -1,5 +1,6 @@
-import {doc, runTransaction, serverTimestamp} from 'firebase/firestore';
+import {doc, getDoc, runTransaction, serverTimestamp} from 'firebase/firestore';
 import {
+  AlertCircle,
   CreditCard,
   Loader2,
   MessageCircle,
@@ -18,6 +19,7 @@ import {
   SlidingValue,
   SvgCheckmark,
 } from '../components/MotionPrimitives';
+import {OverlayPortal} from '../components/OverlayPortal';
 import {useAuth} from '../context/AuthContext';
 import {useCart} from '../context/CartContext';
 import {db, handleFirestoreError, OperationType} from '../firebase';
@@ -31,9 +33,11 @@ import {
   tapScale,
   useCanHover,
 } from '../lib/motion';
+import {useScrollLock} from '../lib/useOverlayLock';
 import type {OrderRecord, PaymentMethod} from '../types/marketplace';
 import {sendOrderChatNotifications, type OrderSellerItemInput} from '../utils/chat';
 import {formatUzs} from '../utils/format';
+import {isProductExpired, mapFirestoreProduct} from '../utils/firestoreProducts';
 
 const CITIES = [
   'Ташкент',
@@ -63,14 +67,15 @@ export function CheckoutPage() {
   const [address, setAddress] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [comment, setComment] = useState('');
-  const [focusedField, setFocusedField] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorShakeTick, setErrorShakeTick] = useState(0);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
   const [orderChatId, setOrderChatId] = useState<string | null>(null);
+  const [unavailableItems, setUnavailableItems] = useState<Array<{id: string; title: string}>>([]);
   const soundRef = useRef<HTMLAudioElement | null>(null);
+  const itemsKey = items.map((entry) => entry.product.id).join(',');
 
   useEffect(() => {
     const audio = new Audio('/assets/aistudio/applepay__1__44425ec6.mp3');
@@ -83,6 +88,55 @@ export function CheckoutPage() {
       setFullName(user.displayName);
     }
   }, [user, fullName]);
+
+  useEffect(() => {
+    if (items.length === 0 || confirmedOrder) {
+      setUnavailableItems([]);
+      return;
+    }
+
+    let cancelled = false;
+    const verifyCartItems = async () => {
+      const blocked: Array<{id: string; title: string}> = [];
+      await Promise.all(
+        items.map(async ({product}) => {
+          try {
+            const snap = await getDoc(doc(db, 'products', product.id));
+            if (!snap.exists()) {
+              blocked.push({id: product.id, title: product.title});
+              return;
+            }
+            const mapped = mapFirestoreProduct(snap.id, snap.data());
+            if (
+              mapped.is_active === false ||
+              mapped.status === 'unpublished' ||
+              isProductExpired(mapped) ||
+              mapped.stock <= 0
+            ) {
+              blocked.push({id: product.id, title: product.title});
+            }
+          } catch (err) {
+            const errCode =
+              typeof err === 'object' && err !== null && 'code' in err
+                ? String((err as {code?: unknown}).code ?? '')
+                : '';
+            if (errCode.includes('permission-denied')) {
+              blocked.push({id: product.id, title: product.title});
+            }
+          }
+        }),
+      );
+
+      if (!cancelled) {
+        setUnavailableItems(blocked);
+      }
+    };
+
+    void verifyCartItems();
+    return () => {
+      cancelled = true;
+    };
+  }, [itemsKey, confirmedOrder]);
 
   const deliveryFee = subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : STANDARD_DELIVERY_FEE;
   const total = subtotal + deliveryFee;
@@ -106,14 +160,11 @@ export function CheckoutPage() {
 
   if (confirmedOrder) {
     return (
-      <motion.div
-        variants={fadeIn}
-        initial="hidden"
-        animate="visible"
-        className="fixed inset-0 z-50 bg-slate-50/95 dark:bg-[#0B1120]/95 backdrop-blur-sm overflow-y-auto"
-      >
-        <CelebrationConfetti />
-        <div className="min-h-full w-full flex items-center justify-center p-4 sm:p-6">
+      <div className="max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-12">
+        <div className="relative">
+          <CelebrationConfetti />
+        </div>
+        <div className="min-h-[60vh] w-full flex items-center justify-center">
           <motion.div
             variants={scaleIn}
             initial="hidden"
@@ -239,7 +290,7 @@ export function CheckoutPage() {
             </div>
           </motion.div>
         </div>
-      </motion.div>
+      </div>
     );
   }
 
@@ -350,8 +401,21 @@ export function CheckoutPage() {
         const productSnapshots = await Promise.all(
           items.map(async (cartItem) => {
             const prodRef = doc(db, 'products', cartItem.product.id);
-            const snap = await tx.get(prodRef);
-            return {cartItem, prodRef, snap};
+            try {
+              const snap = await tx.get(prodRef);
+              return {cartItem, prodRef, snap};
+            } catch (err) {
+              const errCode =
+                typeof err === 'object' && err !== null && 'code' in err
+                  ? String((err as {code?: unknown}).code ?? '')
+                  : '';
+              if (errCode.includes('permission-denied')) {
+                throw new Error(
+                  `STOCK_ERR:Объявление «${cartItem.product.title}» недоступно для оформления.`,
+                );
+              }
+              throw err;
+            }
           }),
         );
 
@@ -360,6 +424,16 @@ export function CheckoutPage() {
             throw new Error(`STOCK_ERR:Товар «${cartItem.product.title}» больше не доступен.`);
           }
           const data = snap.data();
+          const mapped = mapFirestoreProduct(snap.id, data);
+          if (
+            mapped.is_active === false ||
+            mapped.status === 'unpublished' ||
+            isProductExpired(mapped)
+          ) {
+            throw new Error(
+              `STOCK_ERR:Объявление «${cartItem.product.title}» недоступно для оформления.`,
+            );
+          }
           const currentStock = typeof data.stock === 'number' ? data.stock : 0;
           if (currentStock <= 0) {
             throw new Error(`STOCK_ERR:Товар «${cartItem.product.title}» уже распродан.`);
@@ -508,18 +582,12 @@ export function CheckoutPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <motion.label
+                <label
                   htmlFor="fullName"
-                  animate={
-                    shouldReduceMotion
-                      ? undefined
-                      : {y: focusedField === 'fullName' || fullName.length > 0 ? -2 : 0}
-                  }
-                  transition={SPRINGS.snappy}
                   className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
                   Имя и фамилия
-                </motion.label>
+                </label>
                 <div className="relative">
                   <input
                     id="fullName"
@@ -528,8 +596,6 @@ export function CheckoutPage() {
                     minLength={2}
                     maxLength={100}
                     value={fullName}
-                    onFocus={() => setFocusedField('fullName')}
-                    onBlur={() => setFocusedField(null)}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Например: Алишер Каримов"
                     className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:ring-2 focus:ring-[var(--brand)]/20 focus:outline-none transition-all ${
@@ -547,18 +613,12 @@ export function CheckoutPage() {
               </div>
 
               <div>
-                <motion.label
+                <label
                   htmlFor="phone"
-                  animate={
-                    shouldReduceMotion
-                      ? undefined
-                      : {y: focusedField === 'phone' || phone.length > 0 ? -2 : 0}
-                  }
-                  transition={SPRINGS.snappy}
                   className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
                   Телефон
-                </motion.label>
+                </label>
                 <div className="relative">
                   <input
                     id="phone"
@@ -567,8 +627,6 @@ export function CheckoutPage() {
                     minLength={7}
                     maxLength={30}
                     value={phone}
-                    onFocus={() => setFocusedField('phone')}
-                    onBlur={() => setFocusedField(null)}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+998 90 123 45 67"
                     className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none tabular-nums transition-all duration-200 ${
@@ -606,18 +664,12 @@ export function CheckoutPage() {
               </div>
 
               <div>
-                <motion.label
+                <label
                   htmlFor="address"
-                  animate={
-                    shouldReduceMotion
-                      ? undefined
-                      : {y: focusedField === 'address' || address.length > 0 ? -2 : 0}
-                  }
-                  transition={SPRINGS.snappy}
                   className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
                   Улица, дом, квартира
-                </motion.label>
+                </label>
                 <div className="relative">
                   <input
                     id="address"
@@ -626,8 +678,6 @@ export function CheckoutPage() {
                     minLength={4}
                     maxLength={250}
                     value={address}
-                    onFocus={() => setFocusedField('address')}
-                    onBlur={() => setFocusedField(null)}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="Ул. Навои, д. 14, кв. 8"
                     className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:ring-2 focus:ring-[var(--brand)]/20 focus:outline-none transition-all ${
@@ -646,25 +696,17 @@ export function CheckoutPage() {
             </div>
 
             <div>
-              <motion.label
+              <label
                 htmlFor="comment"
-                animate={
-                  shouldReduceMotion
-                    ? undefined
-                    : {y: focusedField === 'comment' || comment.length > 0 ? -2 : 0}
-                }
-                transition={SPRINGS.snappy}
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Комментарий для курьера (необязательно)
-              </motion.label>
+              </label>
               <textarea
                 id="comment"
                 rows={2}
                 maxLength={500}
                 value={comment}
-                onFocus={() => setFocusedField('comment')}
-                onBlur={() => setFocusedField(null)}
                 onChange={(e) => setComment(e.target.value)}
                 placeholder="Подъезд, ориентир или удобное время доставки"
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-4 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[var(--brand)] focus:ring-2 focus:ring-[var(--brand)]/20 focus:outline-none transition-all"
@@ -827,10 +869,30 @@ export function CheckoutPage() {
             </div>
           </div>
 
+          {unavailableItems.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-700 dark:text-red-300 space-y-2"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Недоступные объявления ({unavailableItems.map((u) => `«${u.title}»`).join(', ')}). Удалите их в корзине перед оформлением заказа.
+                </span>
+              </div>
+              <Link
+                to="/cart"
+                className="inline-block font-semibold underline hover:no-underline"
+              >
+                Перейти в корзину
+              </Link>
+            </div>
+          )}
+
           <MotionButton
             type="submit"
-            disabled={submitting}
-            className="relative overflow-hidden w-full inline-flex items-center justify-center gap-2 rounded-full bg-[var(--brand-solid)] [@media(hover:hover)]:hover:bg-[var(--brand-solid-hover)] disabled:opacity-90 text-white font-semibold text-sm py-3.5 px-6 transition-colors cursor-pointer"
+            disabled={submitting || unavailableItems.length > 0}
+            className="relative overflow-hidden w-full inline-flex items-center justify-center gap-2 rounded-full bg-[var(--brand-solid)] [@media(hover:hover)]:hover:bg-[var(--brand-solid-hover)] disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold text-sm py-3.5 px-6 transition-colors cursor-pointer"
           >
             {submitting && !shouldReduceMotion && (
               <motion.span
@@ -844,7 +906,13 @@ export function CheckoutPage() {
             )}
             <span className="relative z-10 inline-flex items-center gap-2">
               {submitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />}
-              <span>{submitting ? 'Оформляем заказ...' : 'Подтвердить заказ'}</span>
+              <span>
+                {unavailableItems.length > 0
+                  ? 'Оформление недоступно'
+                  : submitting
+                    ? 'Оформляем заказ...'
+                    : 'Подтвердить заказ'}
+              </span>
             </span>
           </MotionButton>
         </aside>

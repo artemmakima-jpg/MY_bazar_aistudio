@@ -14,4 +14,8 @@ export const DIRTY_DOZEN_CASES = [
   { id: 10, target: '/products/p3', op: 'create', reason: 'missing atomic private/contact doc', expected: 'PERMISSION_DENIED' },
   { id: 11, target: '/orders/other-order', op: 'get', reason: 'cross-user order PII read', expected: 'PERMISSION_DENIED' },
   { id: 12, target: '/users/u1', op: 'update', reason: 'immutable createdAt/uid mutation', expected: 'PERMISSION_DENIED' },
+  { id: 13, target: '/products/unpub-1', op: 'update', reason: 'seller edits/extends/restores admin-unpublished listing', expected: 'PERMISSION_DENIED' },
+  { id: 14, target: '/products/active-1', op: 'update', reason: 'non-admin unpublishes listing with status=unpublished', expected: 'PERMISSION_DENIED' },
+  { id: 15, target: '/products/unpub-1', op: 'update', reason: 'buyer decrements stock on unpublished listing', expected: 'PERMISSION_DENIED' },
+  { id: 16, target: '/products/pending-1/photos/photo-0', op: 'get', reason: 'non-admin/non-owner reads pending listing photos', expected: 'PERMISSION_DENIED' },
 ] as const;

@@ -91,25 +91,246 @@ interface HeroMediaConfig {
   nightOverlay: boolean;
 }
 
+function WinterFirTree({
+  x,
+  y,
+  scale = 1,
+  isDark,
+  tone = 'mid',
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isDark: boolean;
+  tone?: 'far' | 'mid' | 'near';
+}) {
+  const leafDark =
+    tone === 'far'
+      ? isDark
+        ? '#0F3848'
+        : '#1E5B68'
+      : tone === 'mid'
+        ? isDark
+          ? '#064E3B'
+          : '#065F46'
+        : isDark
+          ? '#064032'
+          : '#047857';
+  const leafMid =
+    tone === 'far'
+      ? isDark
+        ? '#164E63'
+        : '#2B6E7D'
+      : tone === 'mid'
+        ? isDark
+          ? '#065F46'
+          : '#047857'
+        : isDark
+          ? '#047857'
+          : '#059669';
+  const snowColor = isDark ? '#DCEEFB' : '#FFFFFF';
+  const snowShade = isDark ? '#93C5FD' : '#CFE9FC';
+
+  return (
+    <g transform={`translate(${x} ${y}) scale(${scale})`}>
+      {/* Trunk */}
+      <rect x="-4" y="-10" width="8" height="16" rx="2" fill={isDark ? '#2A1B12' : '#451A03'} />
+
+      {/* Tier 1 (Bottom widest) */}
+      <path d="M-36 -6 L0 -42 L36 -6 Q18 -2 0 -4 Q-18 -2 -36 -6 Z" fill={leafDark} />
+      <path d="M-29 -12 Q-12 -18 0 -38 Q12 -18 29 -12 Q12 -17 0 -13 Q-12 -17 -29 -12 Z" fill={snowShade} opacity="0.55" />
+
+      {/* Tier 2 */}
+      <path d="M-30 -24 L0 -62 L30 -24 Q14 -20 0 -22 Q-14 -20 -30 -24 Z" fill={leafMid} />
+      <path
+        d="M-23 -32 Q-9 -40 0 -62 Q9 -40 23 -32 C15 -35 8 -31 0 -34 C-8 -31 -15 -35 -23 -32 Z"
+        fill={snowColor}
+        opacity="0.92"
+      />
+
+      {/* Tier 3 */}
+      <path d="M-23 -45 L0 -80 L23 -45 Q10 -41 0 -43 Q-10 -41 -23 -45 Z" fill={leafDark} />
+      <path
+        d="M-16 -53 Q-6 -62 0 -80 Q6 -62 16 -53 C10 -56 5 -52 0 -55 C-5 -52 -10 -56 -16 -53 Z"
+        fill={snowColor}
+        opacity="0.96"
+      />
+
+      {/* Top Crown */}
+      <path d="M-14 -67 L0 -96 L14 -67 Q6 -64 0 -66 Q-6 -64 -14 -67 Z" fill={leafMid} />
+      <path
+        d="M-10 -75 Q-4 -84 0 -96 Q4 -84 10 -75 C6 -78 2 -76 0 -77 C-2 -76 -6 -78 -10 -75 Z"
+        fill={snowColor}
+      />
+    </g>
+  );
+}
+
+function WinterHeroLandscape({isDark}: {isDark: boolean}) {
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none select-none w-full h-full relative overflow-hidden"
+    >
+      <svg
+        viewBox="0 0 640 420"
+        preserveAspectRatio="xMidYMid slice"
+        className="w-full h-full block"
+        fill="none"
+      >
+        <defs>
+          <linearGradient id="wh-sky" x1="0" y1="0" x2="0" y2="1">
+            {isDark ? (
+              <>
+                <stop offset="0%" stopColor="#061224" />
+                <stop offset="55%" stopColor="#0E2544" />
+                <stop offset="100%" stopColor="#1B3D66" />
+              </>
+            ) : (
+              <>
+                <stop offset="0%" stopColor="#B8E3FB" />
+                <stop offset="52%" stopColor="#DDF1FD" />
+                <stop offset="100%" stopColor="#F5FAFF" />
+              </>
+            )}
+          </linearGradient>
+          <radialGradient id="wh-celestial" cx="50%" cy="50%" r="50%">
+            {isDark ? (
+              <>
+                <stop offset="0%" stopColor="#FEF9C3" stopOpacity="0.95" />
+                <stop offset="35%" stopColor="#BAE6FD" stopOpacity="0.45" />
+                <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+              </>
+            ) : (
+              <>
+                <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.98" />
+                <stop offset="40%" stopColor="#E0F2FE" stopOpacity="0.65" />
+                <stop offset="100%" stopColor="#BAE6FD" stopOpacity="0" />
+              </>
+            )}
+          </radialGradient>
+          <linearGradient id="wh-hill-far" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={isDark ? '#1D3A5C' : '#A9D5F7'} />
+            <stop offset="100%" stopColor={isDark ? '#132843' : '#CFE9FC'} />
+          </linearGradient>
+          <linearGradient id="wh-hill-mid" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={isDark ? '#274B73' : '#E2F2FE'} />
+            <stop offset="100%" stopColor={isDark ? '#16304E' : '#C4E3FA'} />
+          </linearGradient>
+          <linearGradient id="wh-drift-front" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={isDark ? '#DCEEFB' : '#FFFFFF'} />
+            <stop offset="100%" stopColor={isDark ? '#93C5FD' : '#D8EEFD'} />
+          </linearGradient>
+        </defs>
+
+        {/* Sky */}
+        <rect width="640" height="420" fill="url(#wh-sky)" />
+
+        {/* Celestial Glow (Moon at night / Crisp winter sun in day) */}
+        <circle cx="490" cy="84" r="96" fill="url(#wh-celestial)" />
+        {isDark ? (
+          <>
+            <circle cx="490" cy="84" r="24" fill="#FEF9C3" />
+            <circle cx="498" cy="79" r="21" fill="#0B1F3A" opacity="0.22" />
+            {/* Twinkling stars */}
+            <g fill="#E0F2FE">
+              <circle cx="110" cy="54" r="1.8" opacity="0.85" />
+              <circle cx="185" cy="88" r="1.4" opacity="0.65" />
+              <circle cx="265" cy="44" r="2.1" opacity="0.9" />
+              <circle cx="332" cy="76" r="1.5" opacity="0.7" />
+              <circle cx="404" cy="38" r="1.7" opacity="0.85" />
+              <circle cx="568" cy="52" r="1.8" opacity="0.8" />
+              <circle cx="595" cy="122" r="1.4" opacity="0.6" />
+              <circle cx="145" cy="134" r="1.2" opacity="0.55" />
+            </g>
+          </>
+        ) : (
+          <>
+            <circle cx="490" cy="84" r="28" fill="#FFFFFF" opacity="0.9" />
+            {/* Soft winter clouds */}
+            <path
+              d="M90 88 C115 74 152 74 176 86 C198 78 228 84 242 96 L78 96 Z"
+              fill="#FFFFFF"
+              opacity="0.55"
+            />
+            <path
+              d="M310 66 C332 54 366 56 386 68 C406 60 432 66 444 76 L298 76 Z"
+              fill="#FFFFFF"
+              opacity="0.45"
+            />
+          </>
+        )}
+
+        {/* Far Rolling Hills */}
+        <path
+          d="M0 245 Q130 165 275 225 T540 198 L640 220 L640 420 L0 420 Z"
+          fill="url(#wh-hill-far)"
+        />
+
+        {/* Far Spruce Silhouettes */}
+        <WinterFirTree x={115} y={222} scale={0.58} isDark={isDark} tone="far" />
+        <WinterFirTree x={165} y={214} scale={0.72} isDark={isDark} tone="far" />
+        <WinterFirTree x={215} y={228} scale={0.55} isDark={isDark} tone="far" />
+        <WinterFirTree x={445} y={212} scale={0.62} isDark={isDark} tone="far" />
+        <WinterFirTree x={495} y={205} scale={0.75} isDark={isDark} tone="far" />
+
+        {/* Mid Rolling Snow Hills */}
+        <path
+          d="M0 285 Q140 220 310 278 T640 248 L640 420 L0 420 Z"
+          fill="url(#wh-hill-mid)"
+        />
+        <path
+          d="M0 285 Q140 220 310 278 T640 248"
+          stroke={isDark ? '#7DD3FC' : '#FFFFFF'}
+          strokeOpacity={isDark ? 0.35 : 0.85}
+          strokeWidth="2.5"
+        />
+
+        {/* Midground & Foreground Snow-Capped Fir Trees */}
+        <WinterFirTree x={75} y={292} scale={0.85} isDark={isDark} tone="mid" />
+        <WinterFirTree x={275} y={288} scale={0.96} isDark={isDark} tone="mid" />
+        <WinterFirTree x={342} y={302} scale={1.15} isDark={isDark} tone="near" />
+        <WinterFirTree x={552} y={276} scale={1.08} isDark={isDark} tone="mid" />
+        <WinterFirTree x={602} y={310} scale={1.26} isDark={isDark} tone="near" />
+
+        {/* Layered Foreground Snowdrifts */}
+        <path
+          d="M0 335 C110 292 225 352 360 314 C485 278 575 322 640 296 L640 420 L0 420 Z"
+          fill={isDark ? '#1E3A5F' : '#E0F2FE'}
+        />
+        <path
+          d="M0 368 C135 318 250 388 395 344 C505 310 580 356 640 336 L640 420 L0 420 Z"
+          fill="url(#wh-drift-front)"
+        />
+        <path
+          d="M0 368 C135 318 250 388 395 344 C505 310 580 356 640 336"
+          stroke={isDark ? '#BAE6FD' : '#FFFFFF'}
+          strokeWidth="2.5"
+        />
+
+        {/* Soft Blue Snowdrift Shadow Curves & Frost Sparkles */}
+        <path
+          d="M65 392 C170 364 265 402 380 376 C495 350 565 384 630 372"
+          stroke={isDark ? '#60A5FA' : '#93C5FD'}
+          strokeOpacity="0.45"
+          strokeWidth="3"
+          strokeLinecap="round"
+        />
+        <g fill="#FFFFFF" opacity={isDark ? 0.78 : 0.92}>
+          <circle cx="156" cy="356" r="2.2" />
+          <circle cx="318" cy="368" r="2.6" />
+          <circle cx="468" cy="336" r="2.2" />
+          <circle cx="542" cy="358" r="1.8" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
 function getHeroMedia(siteStyle: SiteStyle, colorMode: 'light' | 'dark'): HeroMediaConfig {
   const isDark = colorMode === 'dark';
 
   switch (siteStyle) {
-    case 'winter':
-      return isDark
-        ? {
-            src: '/src/assets/images/hero_winter_night_1796892500583.jpg',
-            alt: 'Ночной зимний пейзаж с ёлкой, санями Деда Мороза и подарками MyBazar',
-            filterClass: 'brightness-95 contrast-105',
-            nightOverlay: false,
-          }
-        : {
-            src: '/src/assets/images/hero_winter_day_1796892499338.jpg',
-            alt: 'Зимняя витрина MyBazar со снеговиком, ёлкой и посылками',
-            filterClass: '',
-            nightOverlay: false,
-          };
-
     case 'halloween':
       return {
         src: '/src/assets/images/hero_halloween_1796892502308.jpg',
@@ -204,7 +425,12 @@ export function HomePage() {
       const snap = await getDocs(q);
       const loaded = snap.docs
         .map((docSnap) => mapFirestoreProduct(docSnap.id, docSnap.data()))
-        .filter((item) => !isProductExpired(item))
+        .filter(
+          (item) =>
+            item.is_active !== false &&
+            item.status !== 'unpublished' &&
+            !isProductExpired(item),
+        )
         .sort((a, b) => {
           const tA = a.createdAt ? Date.parse(a.createdAt) : 0;
           const tB = b.createdAt ? Date.parse(b.createdAt) : 0;
@@ -249,6 +475,32 @@ export function HomePage() {
         className="max-w-[1280px] mx-auto px-4 sm:px-6 pt-6"
       >
         <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-[var(--hero-bg)] min-h-[300px] sm:min-h-[360px] lg:min-h-[410px] grid grid-cols-1 lg:grid-cols-12 items-stretch transition-colors">
+          {/* Uneven Snow Cap on Top Edge of Hero Banner */}
+          {siteStyle === 'winter' && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute inset-x-0 top-0 h-7 sm:h-9 z-20 overflow-hidden"
+            >
+              <svg
+                viewBox="0 0 1280 38"
+                preserveAspectRatio="none"
+                className="w-full h-full drop-shadow-[0_3px_6px_rgba(3,105,161,0.16)]"
+                fill="none"
+              >
+                <path
+                  d="M0 0 L1280 0 L1280 18 C1225 28 1170 10 1110 22 C1045 34 990 12 925 20 C855 29 795 36 725 18 C655 6 595 28 530 22 C465 16 410 8 345 24 C275 38 215 14 150 22 C90 29 45 12 0 20 Z"
+                  className="fill-white dark:fill-sky-100/90"
+                />
+                <path
+                  d="M0 20 C45 12 90 29 150 22 C215 14 275 38 345 24 C410 8 465 16 530 22 C595 28 655 6 725 18 C795 36 855 29 925 20 C990 12 1045 34 1110 22 C1170 10 1225 28 1280 18"
+                  stroke="#7DD3FC"
+                  strokeOpacity="0.82"
+                  strokeWidth="2.2"
+                />
+              </svg>
+            </div>
+          )}
+
           <div className="lg:col-span-6 p-6 sm:p-10 lg:p-12 flex flex-col justify-center relative z-10">
             <motion.p
               initial={shouldReduceMotion ? false : {opacity: 0, y: 8}}
@@ -324,33 +576,41 @@ export function HomePage() {
           </div>
 
           <div className="lg:col-span-6 relative min-h-[210px] lg:min-h-full overflow-hidden">
-            <motion.div
-              style={shouldReduceMotion ? undefined : {y: heroImageParallaxY}}
-              className="w-full h-full lg:absolute lg:inset-0 scale-[1.06]"
-            >
-              <motion.div
-                animate={shouldReduceMotion ? undefined : {scale: [1, 1.03, 1]}}
-                transition={{duration: 12, repeat: Infinity, ease: 'easeInOut'}}
-                className="w-full h-full"
-              >
-                <FadeImage
-                  key={`${siteStyle}-${colorMode}`}
-                  src={heroMedia.src}
-                  alt={heroMedia.alt}
-                  referrerPolicy="no-referrer"
-                  className={`w-full h-full object-cover object-center ${heroMedia.filterClass}`}
-                />
-              </motion.div>
-            </motion.div>
-            {heroMedia.nightOverlay && (
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-tr from-[#0B1120]/55 via-[#0F172A]/25 to-indigo-950/35 pointer-events-none"
-              >
-                <span className="absolute top-5 right-7 w-7 h-7 rounded-full bg-amber-100/80 shadow-[0_0_24px_rgba(254,243,199,0.7)]" />
-                <span className="absolute top-12 right-24 w-1.5 h-1.5 rounded-full bg-white/80" />
-                <span className="absolute top-7 right-40 w-1 h-1 rounded-full bg-white/70" />
+            {siteStyle === 'winter' ? (
+              <div className="w-full h-full min-h-[220px] lg:absolute lg:inset-0">
+                <WinterHeroLandscape isDark={colorMode === 'dark'} />
               </div>
+            ) : (
+              <>
+                <motion.div
+                  style={shouldReduceMotion ? undefined : {y: heroImageParallaxY}}
+                  className="w-full h-full lg:absolute lg:inset-0 scale-[1.06]"
+                >
+                  <motion.div
+                    animate={shouldReduceMotion ? undefined : {scale: [1, 1.03, 1]}}
+                    transition={{duration: 12, repeat: Infinity, ease: 'easeInOut'}}
+                    className="w-full h-full"
+                  >
+                    <FadeImage
+                      key={`${siteStyle}-${colorMode}`}
+                      src={heroMedia.src}
+                      alt={heroMedia.alt}
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full object-cover object-center ${heroMedia.filterClass}`}
+                    />
+                  </motion.div>
+                </motion.div>
+                {heroMedia.nightOverlay && (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-tr from-[#0B1120]/55 via-[#0F172A]/25 to-indigo-950/35 pointer-events-none"
+                  >
+                    <span className="absolute top-5 right-7 w-7 h-7 rounded-full bg-amber-100/80 shadow-[0_0_24px_rgba(254,243,199,0.7)]" />
+                    <span className="absolute top-12 right-24 w-1.5 h-1.5 rounded-full bg-white/80" />
+                    <span className="absolute top-7 right-40 w-1 h-1 rounded-full bg-white/70" />
+                  </div>
+                )}
+              </>
             )}
             <div
               aria-hidden="true"
@@ -418,10 +678,11 @@ export function HomePage() {
               whileHover={canHover ? 'hover' : undefined}
               whileTap={{scale: 0.98}}
               transition={SPRINGS.snappy}
+              className="h-full"
             >
               <Link
                 to={`/catalog?category=${encodeURIComponent(cat.slug || cat.id)}`}
-                className="season-card group flex items-start gap-3.5 rounded-2xl border p-4 transition-all duration-200 [@media(hover:hover)]:hover:border-[var(--brand)]/50 [@media(hover:hover)]:hover:bg-[var(--brand-soft)]/50 [@media(hover:hover)]:hover:shadow-md"
+                className="season-card group flex h-full items-start gap-3.5 rounded-2xl border p-4 transition-all duration-200 [@media(hover:hover)]:hover:border-[var(--brand)]/50 [@media(hover:hover)]:hover:bg-[var(--brand-soft)]/50 [@media(hover:hover)]:hover:shadow-md"
               >
                 <motion.div
                   variants={{
@@ -548,6 +809,7 @@ export function HomePage() {
                 <motion.div
                   key={product.id}
                   variants={idx < 12 ? staggerItem : undefined}
+                  className="h-full"
                 >
                   <ProductCard product={product} />
                 </motion.div>

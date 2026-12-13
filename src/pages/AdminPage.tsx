@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -9,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -16,6 +18,7 @@ import {
   Check,
   Crown,
   Eye,
+  EyeOff,
   Flower2,
   Ghost,
   Layers,
@@ -25,6 +28,7 @@ import {
   Palette,
   Phone,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Snowflake,
   Sun,
@@ -35,6 +39,7 @@ import {
 } from 'lucide-react';
 import {AnimatePresence, motion, useInView, useReducedMotion} from 'motion/react';
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
+import {Link} from 'react-router-dom';
 import {EmptyState} from '../components/EmptyState';
 import {
   CopyButton,
@@ -44,6 +49,7 @@ import {
   SlidingValue,
   WordRevealHeading,
 } from '../components/MotionPrimitives';
+import {OverlayPortal} from '../components/OverlayPortal';
 import {useAuth} from '../context/AuthContext';
 import {useCatalog} from '../context/CatalogContext';
 import {SITE_STYLES, useTheme, type SiteStyle} from '../context/ThemeContext';
@@ -66,9 +72,10 @@ import {
   staggerItem,
   useCanHover,
 } from '../lib/motion';
-import type {AdminMember, AdminModerationProduct} from '../types/marketplace';
+import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
+import type {AdminMember, AdminModerationProduct, Product} from '../types/marketplace';
 import {formatUzs, sanitizeImageUrl} from '../utils/format';
-import {create14DayExpiryDate, mapFirestoreProduct} from '../utils/firestoreProducts';
+import {create14DayExpiryDate, isProductExpired, mapFirestoreProduct} from '../utils/firestoreProducts';
 
 const HIGHLIGHT_LISTING_KEY = 'mybazar_highlighted_listing_id';
 
@@ -124,10 +131,19 @@ export function AdminPage() {
   const shouldReduceMotion = useReducedMotion();
 
   const [pendingItems, setPendingItems] = useState<AdminModerationProduct[]>([]);
+  const [publishedItems, setPublishedItems] = useState<Product[]>([]);
+  const [unpublishedItems, setUnpublishedItems] = useState<Product[]>([]);
+  const [listingFilter, setListingFilter] = useState<'pending' | 'published' | 'unpublished'>('pending');
   const [loadingQueue, setLoadingQueue] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [exitDirections, setExitDirections] = useState<Record<string, 'approve' | 'reject'>>({});
+
+  const [unpublishTarget, setUnpublishTarget] = useState<Product | null>(null);
+  const [unpublishReason, setUnpublishReason] = useState('');
+  const [unpublishReasonError, setUnpublishReasonError] = useState<string | null>(null);
+  const [unpublishShakeTick, setUnpublishShakeTick] = useState(0);
+  const [submittingUnpublish, setSubmittingUnpublish] = useState(false);
 
   const [admins, setAdmins] = useState<AdminMember[]>([]);
   const [loadingAdmins, setLoadingAdmins] = useState(false);
@@ -139,6 +155,16 @@ export function AdminPage() {
 
   const [styleError, setStyleError] = useState<string | null>(null);
   const [styleSavedNotice, setStyleSavedNotice] = useState<string | null>(null);
+
+  const closeUnpublishModal = useCallback(() => {
+    if (submittingUnpublish) return;
+    setUnpublishTarget(null);
+    setUnpublishReason('');
+    setUnpublishReasonError(null);
+  }, [submittingUnpublish]);
+
+  useScrollLock(Boolean(unpublishTarget));
+  useEscapeKey(Boolean(unpublishTarget) && !submittingUnpublish, closeUnpublishModal);
 
   useEffect(() => {
     if (authError) {
@@ -192,18 +218,47 @@ export function AdminPage() {
     setQueueError(null);
     const path = 'products';
     try {
-      const q = query(
+      const inactiveQuery = query(
         collection(db, path),
         where('is_active', '==', false),
         limit(50),
       );
-      const snap = await getDocs(q);
-      const candidates = snap.docs
-        .map((docSnap) => mapFirestoreProduct(docSnap.id, docSnap.data()))
-        .filter((p) => p.hasSellerPhone);
+      const activeQuery = query(
+        collection(db, path),
+        where('is_active', '==', true),
+        limit(100),
+      );
+      const [inactiveSnap, activeSnap] = await Promise.all([
+        getDocs(inactiveQuery),
+        getDocs(activeQuery),
+      ]);
+
+      const inactiveMapped = inactiveSnap.docs.map((docSnap) =>
+        mapFirestoreProduct(docSnap.id, docSnap.data()),
+      );
+
+      const unpublishedList = inactiveMapped
+        .filter((p) => p.status === 'unpublished')
+        .sort((a, b) => {
+          const tA = a.unpublishedAt
+            ? Date.parse(a.unpublishedAt)
+            : a.createdAt
+              ? Date.parse(a.createdAt)
+              : 0;
+          const tB = b.unpublishedAt
+            ? Date.parse(b.unpublishedAt)
+            : b.createdAt
+              ? Date.parse(b.createdAt)
+              : 0;
+          return tB - tA;
+        });
+
+      const pendingCandidates = inactiveMapped.filter(
+        (p) => p.status !== 'unpublished' && p.hasSellerPhone,
+      );
 
       const hydrated: AdminModerationProduct[] = [];
-      for (const item of candidates) {
+      for (const item of pendingCandidates) {
         let phoneText = '';
         try {
           const contactSnap = await getDoc(
@@ -232,9 +287,21 @@ export function AdminPage() {
         const tB = b.createdAt ? Date.parse(b.createdAt) : 0;
         return tB - tA;
       });
+
+      const publishedList = activeSnap.docs
+        .map((docSnap) => mapFirestoreProduct(docSnap.id, docSnap.data()))
+        .filter((p) => p.status !== 'unpublished')
+        .sort((a, b) => {
+          const tA = a.createdAt ? Date.parse(a.createdAt) : 0;
+          const tB = b.createdAt ? Date.parse(b.createdAt) : 0;
+          return tB - tA;
+        });
+
       setPendingItems(hydrated);
+      setPublishedItems(publishedList);
+      setUnpublishedItems(unpublishedList);
     } catch (err) {
-      setQueueError('Не удалось загрузить раздел «На проверке»');
+      setQueueError('Не удалось загрузить список объявлений');
       try {
         handleFirestoreError(err, OperationType.LIST, path);
       } catch {
@@ -353,11 +420,16 @@ export function AdminPage() {
       const productRef = doc(db, 'products', item.id);
 
       if (action === 'approve') {
+        const nextExpiry = create14DayExpiryDate();
         batch.update(productRef, {
           is_active: true,
+          status: 'active',
           categoryId: item.categoryId,
           categoryName: item.categoryName,
-          expiresAt: Timestamp.fromDate(create14DayExpiryDate()),
+          expiresAt: Timestamp.fromDate(nextExpiry),
+          unpublishReason: deleteField(),
+          unpublishedAt: deleteField(),
+          unpublishedBy: deleteField(),
         });
 
         try {
@@ -374,9 +446,31 @@ export function AdminPage() {
         setExitDirections((prev) => ({...prev, [item.id]: 'approve'}));
         window.setTimeout(() => {
           setPendingItems((prev) => prev.filter((p) => p.id !== item.id));
+          setPublishedItems((prev) => [
+            {
+              ...item,
+              is_active: true,
+              status: 'active',
+              unpublishReason: undefined,
+              unpublishedAt: undefined,
+              unpublishedBy: undefined,
+              expiresAt: nextExpiry.toISOString(),
+            },
+            ...prev.filter((p) => p.id !== item.id),
+          ]);
         }, shouldReduceMotion ? 0 : 120);
         void refreshCategories();
       } else {
+        try {
+          const photosSnap = await getDocs(
+            query(collection(db, 'products', item.id, 'photos'), limit(25)),
+          );
+          for (const photoDoc of photosSnap.docs) {
+            batch.delete(photoDoc.ref);
+          }
+        } catch {
+          // Ignore if photos subcollection is empty or absent
+        }
         const contactRef = doc(db, 'products', item.id, 'private', 'contact');
         batch.delete(contactRef);
         batch.delete(productRef);
@@ -394,6 +488,116 @@ export function AdminPage() {
       }
     } catch {
       setQueueError('Не удалось обновить статус объявления');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const openUnpublishModal = (item: Product) => {
+    setUnpublishTarget(item);
+    setUnpublishReason('');
+    setUnpublishReasonError(null);
+  };
+
+  const handleConfirmUnpublish = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !user || !unpublishTarget) return;
+
+    const trimmedReason = unpublishReason.trim();
+    if (!trimmedReason) {
+      setUnpublishReasonError('Укажите причину снятия с публикации.');
+      setUnpublishShakeTick((n) => n + 1);
+      return;
+    }
+    if (trimmedReason.length > 500) {
+      setUnpublishReasonError('Причина не должна превышать 500 символов.');
+      setUnpublishShakeTick((n) => n + 1);
+      return;
+    }
+
+    setSubmittingUnpublish(true);
+    setUnpublishReasonError(null);
+    setQueueError(null);
+    const targetId = unpublishTarget.id;
+
+    try {
+      await updateDoc(doc(db, 'products', targetId), {
+        is_active: false,
+        status: 'unpublished',
+        unpublishReason: trimmedReason,
+        unpublishedAt: serverTimestamp(),
+        unpublishedBy: user.uid,
+      });
+
+      const updatedItem: Product = {
+        ...unpublishTarget,
+        is_active: false,
+        status: 'unpublished',
+        unpublishReason: trimmedReason,
+        unpublishedAt: new Date().toISOString(),
+        unpublishedBy: user.uid,
+      };
+      setPublishedItems((prev) => prev.filter((p) => p.id !== targetId));
+      setUnpublishedItems((prev) => [
+        updatedItem,
+        ...prev.filter((p) => p.id !== targetId),
+      ]);
+      setUnpublishTarget(null);
+      setUnpublishReason('');
+      void refreshCategories();
+    } catch (err) {
+      setUnpublishReasonError('Не удалось снять объявление с публикации.');
+      setUnpublishShakeTick((n) => n + 1);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `products/${targetId}`);
+      } catch {
+        // Surfaced via unpublishReasonError
+      }
+    } finally {
+      setSubmittingUnpublish(false);
+    }
+  };
+
+  const handleRestoreListing = async (item: Product) => {
+    if (!isAdmin) return;
+    setProcessingId(item.id);
+    setQueueError(null);
+    const expired = isProductExpired(item);
+    const nextExpiry = expired ? create14DayExpiryDate() : null;
+
+    try {
+      await updateDoc(doc(db, 'products', item.id), {
+        is_active: true,
+        status: 'active',
+        unpublishReason: deleteField(),
+        unpublishedAt: deleteField(),
+        unpublishedBy: deleteField(),
+        ...(nextExpiry ? {expiresAt: Timestamp.fromDate(nextExpiry)} : {}),
+      });
+
+      const restoredItem: Product = {
+        ...item,
+        is_active: true,
+        status: 'active',
+        unpublishReason: undefined,
+        unpublishedAt: undefined,
+        unpublishedBy: undefined,
+        ...(nextExpiry ? {expiresAt: nextExpiry.toISOString()} : {}),
+      };
+
+      setUnpublishedItems((prev) => prev.filter((p) => p.id !== item.id));
+      setPublishedItems((prev) => [
+        restoredItem,
+        ...prev.filter((p) => p.id !== item.id),
+      ]);
+      void refreshCategories();
+    } catch (err) {
+      setQueueError('Не удалось вернуть объявление на витрину');
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `products/${item.id}`);
+      } catch {
+        // Surfaced via queueError
+      }
     } finally {
       setProcessingId(null);
     }
@@ -839,28 +1043,79 @@ export function AdminPage() {
         </motion.section>
       )}
 
-      {/* Moderation Queue: На проверке */}
+      {/* Moderation & Listings Management */}
       <motion.section
         variants={fadeUp}
         initial="hidden"
         whileInView="visible"
         viewport={VIEWPORT_ONCE}
         aria-labelledby="moderation-heading"
-        className="space-y-5 overflow-x-clip"
+        className="space-y-5 overflow-x-clip px-2 -mx-2 py-1.5 -my-1.5"
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <h2
             id="moderation-heading"
             className="font-display text-xl font-bold text-slate-900 dark:text-slate-50 inline-flex items-center gap-2.5"
           >
-            <WordRevealHeading text="На проверке" as="span" className="inline" />
+            <WordRevealHeading
+              text={
+                listingFilter === 'pending'
+                  ? 'На проверке'
+                  : listingFilter === 'published'
+                    ? 'Опубликованные'
+                    : 'Снятые'
+              }
+              as="span"
+              className="inline"
+            />
             <span className="inline-flex items-center gap-1.5 tabular-nums">
               <span>(</span>
-              <SlidingValue value={pendingItems.length} />
+              <SlidingValue
+                value={
+                  listingFilter === 'pending'
+                    ? pendingItems.length
+                    : listingFilter === 'published'
+                      ? publishedItems.length
+                      : unpublishedItems.length
+                }
+              />
               <span>)</span>
-              {pendingItems.length > 0 && <QueuePulseDot />}
+              {listingFilter === 'pending' && pendingItems.length > 0 && <QueuePulseDot />}
             </span>
           </h2>
+
+          <div
+            role="tablist"
+            aria-label="Фильтр объявлений"
+            className="inline-flex flex-wrap items-center gap-2"
+          >
+            {(
+              [
+                {id: 'pending', label: 'На проверке', count: pendingItems.length},
+                {id: 'published', label: 'Опубликованные', count: publishedItems.length},
+                {id: 'unpublished', label: 'Снятые', count: unpublishedItems.length},
+              ] as const
+            ).map((tab) => {
+              const active = listingFilter === tab.id;
+              return (
+                <MotionButton
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setListingFilter(tab.id)}
+                  className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className="tabular-nums opacity-80">({tab.count})</span>
+                </MotionButton>
+              );
+            })}
+          </div>
         </div>
 
         <AnimatePresence>
@@ -887,11 +1142,251 @@ export function AdminPage() {
               />
             ))}
           </div>
-        ) : pendingItems.length === 0 ? (
+        ) : listingFilter === 'pending' ? (
+          pendingItems.length === 0 ? (
+            <EmptyState
+              icon="box"
+              title="Нет объявлений на проверке"
+              description="Новые объявления от пользователей со статусом ожидания и телефоном продавца появятся в этом разделе."
+              actionLabel="Обновить список"
+              onAction={() => void loadModerationQueue()}
+            />
+          ) : (
+            <motion.div
+              variants={stagger(0.05)}
+              initial="hidden"
+              animate="visible"
+              className="space-y-4"
+            >
+              <AnimatePresence mode="popLayout">
+                {pendingItems.map((item, idx) => {
+                  const safeImg = sanitizeImageUrl(item.thumb || item.imageUrl);
+                  const busy = processingId === item.id;
+                  const exitDir = exitDirections[item.id];
+                  const flashColor =
+                    exitDir === 'approve'
+                      ? 'bg-emerald-500/15'
+                      : exitDir === 'reject'
+                        ? 'bg-red-500/15'
+                        : '';
+                  return (
+                    <motion.article
+                      key={item.id}
+                      layout={!shouldReduceMotion}
+                      variants={idx < 12 ? staggerItem : undefined}
+                      whileHover={canHover ? {y: -2} : undefined}
+                      exit={
+                        shouldReduceMotion
+                          ? {opacity: 0}
+                          : {opacity: 0, x: exitDir === 'approve' ? -72 : 72, transition: {duration: 0.22}}
+                      }
+                      className="season-card card-focus-shell group relative cursor-pointer overflow-hidden rounded-2xl border [@media(hover:hover)]:hover:border-slate-300 dark:[@media(hover:hover)]:hover:border-slate-700 transition-colors p-4 sm:p-6 flex flex-col md:flex-row gap-5 items-start"
+                    >
+                      {exitDir && (
+                        <motion.div
+                          aria-hidden="true"
+                          initial={{opacity: 0}}
+                          animate={{opacity: 1}}
+                          className={`pointer-events-none absolute inset-0 ${flashColor}`}
+                        />
+                      )}
+                      <div className="w-full md:w-44 aspect-[4/3] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                        {safeImg ? (
+                          <FadeImage
+                            src={safeImg}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            fallback={<Package className="w-8 h-8 text-slate-400" aria-hidden="true" />}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Package className="w-8 h-8 text-slate-400" aria-hidden="true" />
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span>{item.categoryName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.condition === 'new' ? 'Новый' : 'Б/у'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            Количество: {item.stock} шт.
+                          </span>
+                        </div>
+
+                        <Link
+                          to={`/product/${encodeURIComponent(item.id)}`}
+                          className="card-stretched-link block font-display text-lg font-bold text-slate-900 dark:text-slate-100 [@media(hover:hover)]:hover:text-[var(--brand)] [@media(hover:hover)]:group-hover:text-[var(--brand)] transition-colors after:absolute after:inset-0 after:z-[1] after:content-[''] after:rounded-2xl"
+                        >
+                          {item.title}
+                        </Link>
+
+                        <p className="font-display text-xl font-extrabold text-[var(--brand)] tabular-nums">
+                          {formatUzs(item.price)}
+                        </p>
+
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                          {item.description}
+                        </p>
+
+                        <div className="pt-1 flex flex-wrap items-center gap-4 text-sm text-slate-700 dark:text-slate-300">
+                          <span className="inline-flex items-center gap-1.5">
+                            <User className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                            <span>{item.sellerName}</span>
+                          </span>
+                          <span
+                            onClick={(e) => e.stopPropagation()}
+                            className="relative z-10 inline-flex items-center gap-1.5 font-medium tabular-nums"
+                          >
+                            <Phone className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                            <span>{item.seller_phone}</span>
+                            <CopyButton value={item.seller_phone} label="Скопировать телефон" />
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="relative z-10 w-full md:w-auto flex sm:flex-row md:flex-col gap-2.5 shrink-0 pt-2 md:pt-0"
+                      >
+                        <MotionButton
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleModerate(item, 'approve')}
+                          className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm px-6 py-2.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Check className="w-4 h-4" aria-hidden="true" />
+                          )}
+                          <span>Одобрить</span>
+                        </MotionButton>
+
+                        <MotionButton
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleModerate(item, 'reject')}
+                          className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 rounded-full border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 text-red-700 dark:text-red-300 font-semibold text-sm px-6 py-2.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <X className="w-4 h-4" aria-hidden="true" />
+                          <span>Отклонить</span>
+                        </MotionButton>
+                      </div>
+                    </motion.article>
+                  );
+                })}
+              </AnimatePresence>
+            </motion.div>
+          )
+        ) : listingFilter === 'published' ? (
+          publishedItems.length === 0 ? (
+            <EmptyState
+              icon="box"
+              title="Нет опубликованных объявлений"
+              description="Одобренные и активные объявления витрины появятся в этом разделе."
+              actionLabel="Обновить список"
+              onAction={() => void loadModerationQueue()}
+            />
+          ) : (
+            <motion.div
+              variants={stagger(0.05)}
+              initial="hidden"
+              animate="visible"
+              className="space-y-4"
+            >
+              <AnimatePresence mode="popLayout">
+                {publishedItems.map((item, idx) => {
+                  const safeImg = sanitizeImageUrl(item.thumb || item.imageUrl);
+                  const expired = isProductExpired(item);
+                  const busy = processingId === item.id;
+                  return (
+                    <motion.article
+                      key={item.id}
+                      layout={!shouldReduceMotion}
+                      variants={idx < 12 ? staggerItem : undefined}
+                      whileHover={canHover ? {y: -2} : undefined}
+                      exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: 48, transition: {duration: 0.2}}}
+                      className="season-card card-focus-shell group relative cursor-pointer overflow-hidden rounded-2xl border [@media(hover:hover)]:hover:border-slate-300 dark:[@media(hover:hover)]:hover:border-slate-700 transition-colors p-4 sm:p-6 flex flex-col md:flex-row gap-5 items-start"
+                    >
+                      <div className="w-full md:w-44 aspect-[4/3] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                        {safeImg ? (
+                          <FadeImage
+                            src={safeImg}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            fallback={<Package className="w-8 h-8 text-slate-400" aria-hidden="true" />}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Package className="w-8 h-8 text-slate-400" aria-hidden="true" />
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {expired ? 'Срок 14 дней истёк' : 'На витрине'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.categoryName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.condition === 'new' ? 'Новый' : 'Б/у'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            Количество: {item.stock} шт.
+                          </span>
+                        </div>
+
+                        <Link
+                          to={`/product/${encodeURIComponent(item.id)}`}
+                          className="card-stretched-link block font-display text-lg font-bold text-slate-900 dark:text-slate-100 [@media(hover:hover)]:hover:text-[var(--brand)] [@media(hover:hover)]:group-hover:text-[var(--brand)] transition-colors after:absolute after:inset-0 after:z-[1] after:content-[''] after:rounded-2xl"
+                        >
+                          {item.title}
+                        </Link>
+
+                        <p className="font-display text-xl font-extrabold text-[var(--brand)] tabular-nums">
+                          {formatUzs(item.price)}
+                        </p>
+
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                          {item.description}
+                        </p>
+
+                        <div className="pt-1 flex flex-wrap items-center gap-4 text-sm text-slate-700 dark:text-slate-300">
+                          <span className="inline-flex items-center gap-1.5">
+                            <User className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                            <span>{item.sellerName}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="relative z-10 w-full md:w-auto flex sm:flex-row md:flex-col gap-2.5 shrink-0 pt-2 md:pt-0"
+                      >
+                        <MotionButton
+                          type="button"
+                          disabled={busy || submittingUnpublish}
+                          onClick={() => openUnpublishModal(item)}
+                          className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 rounded-full border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 text-red-700 dark:text-red-300 font-semibold text-sm px-5 py-2.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <EyeOff className="w-4 h-4" aria-hidden="true" />
+                          <span>Снять с публикации</span>
+                        </MotionButton>
+                      </div>
+                    </motion.article>
+                  );
+                })}
+              </AnimatePresence>
+            </motion.div>
+          )
+        ) : unpublishedItems.length === 0 ? (
           <EmptyState
             icon="box"
-            title="Нет объявлений на проверке"
-            description="Новые объявления от пользователей со статусом ожидания и телефоном продавца появятся в этом разделе."
+            title="Нет снятых объявлений"
+            description="Объявления, снятые с публикации администратором, появятся в этом разделе."
             actionLabel="Обновить список"
             onAction={() => void loadModerationQueue()}
           />
@@ -903,43 +1398,25 @@ export function AdminPage() {
             className="space-y-4"
           >
             <AnimatePresence mode="popLayout">
-              {pendingItems.map((item, idx) => {
-                const safeImg = sanitizeImageUrl(item.imageUrl);
+              {unpublishedItems.map((item, idx) => {
+                const safeImg = sanitizeImageUrl(item.thumb || item.imageUrl);
                 const busy = processingId === item.id;
-                const exitDir = exitDirections[item.id];
-                const flashColor =
-                  exitDir === 'approve'
-                    ? 'bg-emerald-500/15'
-                    : exitDir === 'reject'
-                      ? 'bg-red-500/15'
-                      : '';
                 return (
                   <motion.article
                     key={item.id}
                     layout={!shouldReduceMotion}
                     variants={idx < 12 ? staggerItem : undefined}
                     whileHover={canHover ? {y: -2} : undefined}
-                    exit={
-                      shouldReduceMotion
-                        ? {opacity: 0}
-                        : {opacity: 0, x: exitDir === 'approve' ? -72 : 72, transition: {duration: 0.22}}
-                    }
-                    className="season-card relative overflow-hidden rounded-2xl border [@media(hover:hover)]:hover:border-slate-300 dark:[@media(hover:hover)]:hover:border-slate-700 transition-colors p-4 sm:p-6 flex flex-col md:flex-row gap-5 items-start"
+                    exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, x: -48, transition: {duration: 0.2}}}
+                    className="season-card card-focus-shell group relative cursor-pointer overflow-hidden rounded-2xl border [@media(hover:hover)]:hover:border-slate-300 dark:[@media(hover:hover)]:hover:border-slate-700 transition-colors p-4 sm:p-6 flex flex-col md:flex-row gap-5 items-start"
                   >
-                    {exitDir && (
-                      <motion.div
-                        aria-hidden="true"
-                        initial={{opacity: 0}}
-                        animate={{opacity: 1}}
-                        className={`pointer-events-none absolute inset-0 ${flashColor}`}
-                      />
-                    )}
                     <div className="w-full md:w-44 aspect-[4/3] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                       {safeImg ? (
                         <FadeImage
                           src={safeImg}
                           alt={item.title}
                           referrerPolicy="no-referrer"
+                          fallback={<Package className="w-8 h-8 text-slate-400" aria-hidden="true" />}
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -949,6 +1426,10 @@ export function AdminPage() {
 
                     <div className="flex-1 min-w-0 space-y-2.5">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-red-600 dark:text-red-400">
+                          Снято
+                        </span>
+                        <span aria-hidden="true">·</span>
                         <span>{item.categoryName}</span>
                         <span aria-hidden="true">·</span>
                         <span>{item.condition === 'new' ? 'Новый' : 'Б/у'}</span>
@@ -958,9 +1439,12 @@ export function AdminPage() {
                         </span>
                       </div>
 
-                      <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                      <Link
+                        to={`/product/${encodeURIComponent(item.id)}`}
+                        className="card-stretched-link block font-display text-lg font-bold text-slate-900 dark:text-slate-100 [@media(hover:hover)]:hover:text-[var(--brand)] [@media(hover:hover)]:group-hover:text-[var(--brand)] transition-colors after:absolute after:inset-0 after:z-[1] after:content-[''] after:rounded-2xl"
+                      >
                         {item.title}
-                      </h3>
+                      </Link>
 
                       <p className="font-display text-xl font-extrabold text-[var(--brand)] tabular-nums">
                         {formatUzs(item.price)}
@@ -970,42 +1454,35 @@ export function AdminPage() {
                         {item.description}
                       </p>
 
+                      <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 px-3.5 py-2 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                        <span className="font-semibold">Причина: </span>
+                        <span>{item.unpublishReason || 'Не указана'}</span>
+                      </div>
+
                       <div className="pt-1 flex flex-wrap items-center gap-4 text-sm text-slate-700 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1.5">
                           <User className="w-4 h-4 text-slate-400" aria-hidden="true" />
                           <span>{item.sellerName}</span>
                         </span>
-                        <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
-                          <Phone className="w-4 h-4 text-slate-400" aria-hidden="true" />
-                          <span>{item.seller_phone}</span>
-                          <CopyButton value={item.seller_phone} label="Скопировать телефон" />
-                        </span>
                       </div>
                     </div>
 
-                    <div className="w-full md:w-auto flex sm:flex-row md:flex-col gap-2.5 shrink-0 pt-2 md:pt-0">
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="relative z-10 w-full md:w-auto flex sm:flex-row md:flex-col gap-2.5 shrink-0 pt-2 md:pt-0"
+                    >
                       <MotionButton
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleModerate(item, 'approve')}
-                        className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm px-6 py-2.5 transition-colors cursor-pointer whitespace-nowrap"
+                        onClick={() => void handleRestoreListing(item)}
+                        className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm px-5 py-2.5 transition-colors cursor-pointer whitespace-nowrap"
                       >
                         {busy ? (
                           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                         ) : (
-                          <Check className="w-4 h-4" aria-hidden="true" />
+                          <RotateCcw className="w-4 h-4" aria-hidden="true" />
                         )}
-                        <span>Одобрить</span>
-                      </MotionButton>
-
-                      <MotionButton
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleModerate(item, 'reject')}
-                        className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 rounded-full border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 text-red-700 dark:text-red-300 font-semibold text-sm px-6 py-2.5 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <X className="w-4 h-4" aria-hidden="true" />
-                        <span>Отклонить</span>
+                        <span>Вернуть на витрину</span>
                       </MotionButton>
                     </div>
                   </motion.article>
@@ -1015,6 +1492,130 @@ export function AdminPage() {
           </motion.div>
         )}
       </motion.section>
+
+      {/* Unpublish Confirmation Modal */}
+      <OverlayPortal>
+        <AnimatePresence>
+          {unpublishTarget && (
+            <div key="admin-unpublish-portal" className="contents">
+              <motion.div
+                variants={fadeIn}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="fixed inset-0 z-[var(--z-backdrop)] bg-slate-900/45 dark:bg-black/65 backdrop-blur-sm touch-none"
+                onClick={closeUnpublishModal}
+              />
+              <div className="fixed inset-0 z-[var(--z-overlay)] flex items-center justify-center p-4 pointer-events-none">
+                <motion.div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="unpublish-modal-title"
+                  variants={scaleIn}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  className="pointer-events-auto w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl overflow-hidden"
+                >
+                  <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+                    <h2
+                      id="unpublish-modal-title"
+                      className="font-display text-lg font-extrabold text-slate-900 dark:text-slate-50"
+                    >
+                      Снять с публикации
+                    </h2>
+                    <MotionButton
+                      type="button"
+                      disabled={submittingUnpublish}
+                      onClick={closeUnpublishModal}
+                      aria-label="Закрыть окно"
+                      className="p-2 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                    >
+                      <X className="w-5 h-5" />
+                    </MotionButton>
+                  </div>
+
+                  <motion.form
+                    key={unpublishShakeTick}
+                    animate={unpublishShakeTick > 0 && !shouldReduceMotion ? shakeX : undefined}
+                    onSubmit={handleConfirmUnpublish}
+                    className="p-6 space-y-4"
+                  >
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Объявление{' '}
+                      <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                        «{unpublishTarget.title}»
+                      </strong>{' '}
+                      будет скрыто с витрины, из каталога и поиска. Владелец увидит статус «Снято»
+                      и указанную причину.
+                    </p>
+
+                    <div>
+                      <label
+                        htmlFor="unpublish-reason-input"
+                        className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
+                      >
+                        Причина <span className="text-red-500">*</span>
+                      </label>
+                      <textarea
+                        id="unpublish-reason-input"
+                        required
+                        minLength={1}
+                        maxLength={500}
+                        rows={3}
+                        autoFocus
+                        value={unpublishReason}
+                        onChange={(e) => {
+                          setUnpublishReason(e.target.value);
+                          if (unpublishReasonError) setUnpublishReasonError(null);
+                        }}
+                        placeholder="Например: нарушение правил площадки или некорректная цена"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15"
+                      />
+                    </div>
+
+                    <AnimatePresence>
+                      {unpublishReasonError && (
+                        <motion.p
+                          variants={fadeIn}
+                          initial="hidden"
+                          animate="visible"
+                          exit="exit"
+                          role="alert"
+                          className="text-xs font-medium text-red-600 dark:text-red-400"
+                        >
+                          {unpublishReasonError}
+                        </motion.p>
+                      )}
+                    </AnimatePresence>
+
+                    <div className="pt-2 flex items-center justify-end gap-2.5">
+                      <MotionButton
+                        type="button"
+                        disabled={submittingUnpublish}
+                        onClick={closeUnpublishModal}
+                        className="rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                      >
+                        Отмена
+                      </MotionButton>
+                      <MotionButton
+                        type="submit"
+                        disabled={submittingUnpublish}
+                        className="inline-flex items-center gap-2 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white px-6 py-2.5 text-sm font-semibold cursor-pointer"
+                      >
+                        {submittingUnpublish && (
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        )}
+                        <span>{submittingUnpublish ? 'Снятие...' : 'Снять'}</span>
+                      </MotionButton>
+                    </div>
+                  </motion.form>
+                </motion.div>
+              </div>
+            </div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </motion.div>
   );
 }

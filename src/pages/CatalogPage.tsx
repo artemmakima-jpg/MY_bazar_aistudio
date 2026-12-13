@@ -11,6 +11,7 @@ import {
   ShimmerBlock,
   SlidingValue,
 } from '../components/MotionPrimitives';
+import {OverlayPortal} from '../components/OverlayPortal';
 import {ProductCard} from '../components/ProductCard';
 import {ProductCardSkeleton} from '../components/Skeletons';
 import {useCatalog} from '../context/CatalogContext';
@@ -26,6 +27,7 @@ import {
   tapScale,
   useCanHover,
 } from '../lib/motion';
+import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
 import type {Product, ProductSortOption} from '../types/marketplace';
 import {formatUzs, pluralizeProducts} from '../utils/format';
 import {isProductExpired, mapFirestoreProduct} from '../utils/firestoreProducts';
@@ -67,6 +69,9 @@ export function CatalogPage() {
     }
   });
 
+  useScrollLock(mobileFiltersOpen);
+  useEscapeKey(mobileFiltersOpen, () => setMobileFiltersOpen(false));
+
   useEffect(() => {
     if (!highlightedId) return;
     const timer = window.setTimeout(() => setHighlightedId(null), 1300);
@@ -100,7 +105,12 @@ export function CatalogPage() {
       const snap = await getDocs(firestoreQuery);
       const loaded = snap.docs
         .map((docSnap) => mapFirestoreProduct(docSnap.id, docSnap.data()))
-        .filter((item) => !isProductExpired(item));
+        .filter(
+          (item) =>
+            item.is_active !== false &&
+            item.status !== 'unpublished' &&
+            !isProductExpired(item),
+        );
       if (manualRefresh) {
         const elapsed = Date.now() - startedAt;
         if (elapsed < 360) {
@@ -607,7 +617,7 @@ export function CatalogPage() {
                         initial="hidden"
                         animate="visible"
                         transition={SPRINGS.gentle}
-                        className={`rounded-2xl transition-shadow duration-300 ${
+                        className={`h-full rounded-2xl transition-shadow duration-300 ${
                           isHighlighted ? 'ring-4 ring-[var(--brand)]/25' : ''
                         }`}
                       >
@@ -667,43 +677,55 @@ export function CatalogPage() {
       </div>
 
       {/* Mobile Filters Bottom Sheet Drawer (#46 slides up from bottom) */}
-      <AnimatePresence>
-        {mobileFiltersOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex items-end justify-center">
-            <motion.div
-              variants={fadeIn}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className="fixed inset-0 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs"
-              onClick={() => setMobileFiltersOpen(false)}
-            />
-            <motion.div
-              initial={shouldReduceMotion ? {opacity: 0} : {y: '100%'}}
-              animate={shouldReduceMotion ? {opacity: 1} : {y: 0}}
-              exit={shouldReduceMotion ? {opacity: 0} : {y: '100%'}}
-              transition={{duration: 0.28, ease: EASE_SMOOTH}}
-              className="relative z-10 w-full max-h-[85vh] rounded-t-3xl bg-white dark:bg-[#111827] border-t border-slate-200 dark:border-slate-800 overflow-y-auto p-5 pb-8 shadow-2xl"
-            >
-              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-4" />
-              <div className="flex items-center justify-between pb-4 mb-5 border-b border-slate-200 dark:border-slate-800">
-                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                  Фильтры
-                </h2>
-                <MotionButton
-                  type="button"
-                  onClick={() => setMobileFiltersOpen(false)}
-                  aria-label="Закрыть фильтры"
-                  className="p-2 rounded-full [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </MotionButton>
-              </div>
-              {renderFilterPanelContent('mobile')}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <OverlayPortal>
+        <AnimatePresence>
+          {mobileFiltersOpen && (
+            <div key="mobile-filters-portal" className="contents lg:hidden">
+              <motion.div
+                variants={fadeIn}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="fixed inset-0 z-[var(--z-backdrop)] lg:hidden bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs touch-none"
+                onClick={() => setMobileFiltersOpen(false)}
+              />
+              <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="mobile-filters-title"
+                initial={shouldReduceMotion ? {opacity: 0} : {y: '100%'}}
+                animate={shouldReduceMotion ? {opacity: 1} : {y: 0}}
+                exit={shouldReduceMotion ? {opacity: 0} : {y: '100%'}}
+                transition={{duration: 0.28, ease: EASE_SMOOTH}}
+                className="fixed inset-x-0 bottom-0 z-[var(--z-overlay)] lg:hidden w-full max-h-[calc(100dvh-1rem)] rounded-t-3xl bg-white dark:bg-[#111827] border-t border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+              >
+                <div className="shrink-0 px-5 pt-4 pb-3.5 border-b border-slate-200 dark:border-slate-800">
+                  <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-3.5" />
+                  <div className="flex items-center justify-between">
+                    <h2
+                      id="mobile-filters-title"
+                      className="font-display text-lg font-bold text-slate-900 dark:text-slate-100"
+                    >
+                      Фильтры
+                    </h2>
+                    <MotionButton
+                      type="button"
+                      onClick={() => setMobileFiltersOpen(false)}
+                      aria-label="Закрыть фильтры"
+                      className="p-2 rounded-full [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      <X className="w-5 h-5" />
+                    </MotionButton>
+                  </div>
+                </div>
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+                  {renderFilterPanelContent('mobile')}
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </div>
   );
 }

@@ -29,6 +29,11 @@ import {SellPage} from './pages/SellPage';
 function ScrollToTop() {
   const {pathname, hash} = useLocation();
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.style.overflow = '';
+      document.body.style.overflow = '';
+      document.body.style.paddingRight = '';
+    }
     if (hash) {
       const el = document.getElementById(hash.slice(1));
       if (el) {
@@ -58,7 +63,7 @@ export default function App() {
                       <SeasonEffects />
                       <Header />
                       <AuthModal />
-                      <main className="relative z-10 flex-1 flex flex-col">
+                      <main className="relative z-[var(--z-content)] flex-1 flex flex-col">
                         <Routes>
                           <Route path="/" element={<HomePage />} />
                           <Route path="/catalog" element={<CatalogPage />} />

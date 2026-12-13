@@ -9,11 +9,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import {OverlayPortal} from '../components/OverlayPortal';
 import type {CartItem, Product} from '../types/marketplace';
 import {sanitizeImageUrl} from '../utils/format';
 
 interface FlyingCartItem {
   id: string;
+  productId?: string;
   imageUrl?: string;
   startX: number;
   startY: number;
@@ -29,8 +31,10 @@ interface CartContextValue {
   subtotal: number;
   lastAddedTitle: string | null;
   cartPulseTick: number;
+  isInCart: (productId: string) => boolean;
+  toggleItem: (product: Product, quantity?: number) => 'added' | 'removed' | 'noop';
   addItem: (product: Product, quantity?: number) => void;
-  flyToCart: (imageUrl?: string | null, sourceEl?: HTMLElement | null) => void;
+  flyToCart: (imageUrl?: string | null, sourceEl?: HTMLElement | null, productId?: string) => void;
   dismissAddedToast: () => void;
   updateQuantity: (productId: string, quantity: number) => void;
   removeItem: (productId: string) => void;
@@ -77,10 +81,21 @@ function findVisibleCartTargetRect(): DOMRect | null {
 
 export function CartProvider({children}: {children: ReactNode}) {
   const [items, setItems] = useState<CartItem[]>(() => loadStoredCart());
+  const itemsRef = useState<{current: CartItem[]}>(() => ({current: []}))[0];
+  itemsRef.current = items;
+
   const [lastAddedTitle, setLastAddedTitle] = useState<string | null>(null);
   const [cartPulseTick, setCartPulseTick] = useState(0);
   const [flyingItems, setFlyingItems] = useState<FlyingCartItem[]>([]);
   const shouldReduceMotion = useReducedMotion();
+
+  const flyTimersRef = useState<{
+    pulseByProduct: Map<string, number>;
+    allTimers: Set<number>;
+  }>(() => ({
+    pulseByProduct: new Map(),
+    allTimers: new Set(),
+  }))[0];
 
   useEffect(() => {
     try {
@@ -89,6 +104,14 @@ export function CartProvider({children}: {children: ReactNode}) {
       // Ignore storage quota errors
     }
   }, [items]);
+
+  useEffect(() => {
+    return () => {
+      flyTimersRef.allTimers.forEach((timerId) => window.clearTimeout(timerId));
+      flyTimersRef.allTimers.clear();
+      flyTimersRef.pulseByProduct.clear();
+    };
+  }, [flyTimersRef]);
 
   useEffect(() => {
     if (!lastAddedTitle) return;
@@ -100,17 +123,28 @@ export function CartProvider({children}: {children: ReactNode}) {
     setLastAddedTitle(null);
   }, []);
 
+  const cancelFlyForProduct = useCallback(
+    (productId: string) => {
+      const pendingPulse = flyTimersRef.pulseByProduct.get(productId);
+      if (pendingPulse !== undefined) {
+        window.clearTimeout(pendingPulse);
+        flyTimersRef.allTimers.delete(pendingPulse);
+        flyTimersRef.pulseByProduct.delete(productId);
+      }
+      setFlyingItems((prev) => prev.filter((item) => item.productId !== productId));
+    },
+    [flyTimersRef],
+  );
+
   const flyToCart = useCallback(
-    (imageUrl?: string | null, sourceEl?: HTMLElement | null) => {
+    (imageUrl?: string | null, sourceEl?: HTMLElement | null, productId?: string) => {
       if (shouldReduceMotion || !sourceEl) {
-        setCartPulseTick((prev) => prev + 1);
         return;
       }
 
       const startRect = sourceEl.getBoundingClientRect();
       const targetRect = findVisibleCartTargetRect();
       if (!targetRect || startRect.width <= 0 || startRect.height <= 0) {
-        setCartPulseTick((prev) => prev + 1);
         return;
       }
 
@@ -125,48 +159,107 @@ export function CartProvider({children}: {children: ReactNode}) {
 
       setFlyingItems((prev) => [
         ...prev.slice(-3),
-        {id, imageUrl: safeImg, startX, startY, startW, startH, endX, endY},
+        {id, productId, imageUrl: safeImg, startX, startY, startW, startH, endX, endY},
       ]);
 
-      window.setTimeout(() => {
+      if (productId) {
+        const existingPulse = flyTimersRef.pulseByProduct.get(productId);
+        if (existingPulse !== undefined) {
+          window.clearTimeout(existingPulse);
+          flyTimersRef.allTimers.delete(existingPulse);
+        }
+      }
+
+      const pulseTimer = window.setTimeout(() => {
+        flyTimersRef.allTimers.delete(pulseTimer);
+        if (productId) {
+          flyTimersRef.pulseByProduct.delete(productId);
+          if (!itemsRef.current.some((entry) => entry.product.id === productId)) {
+            return;
+          }
+        }
         setCartPulseTick((prev) => prev + 1);
       }, 540);
-      window.setTimeout(() => {
+      flyTimersRef.allTimers.add(pulseTimer);
+      if (productId) {
+        flyTimersRef.pulseByProduct.set(productId, pulseTimer);
+      }
+
+      const cleanupTimer = window.setTimeout(() => {
+        flyTimersRef.allTimers.delete(cleanupTimer);
         setFlyingItems((prev) => prev.filter((item) => item.id !== id));
       }, 650);
+      flyTimersRef.allTimers.add(cleanupTimer);
     },
-    [shouldReduceMotion],
+    [flyTimersRef, itemsRef, shouldReduceMotion],
   );
 
-  const addItem = useCallback((product: Product, quantity = 1) => {
-    const maxStock = Math.max(0, Math.floor(product.stock));
-    if (quantity < 1 || maxStock <= 0) return;
-    setItems((prev) => {
-      const existing = prev.find((item) => item.product.id === product.id);
-      if (existing) {
-        return prev.map((item) =>
-          item.product.id === product.id
-            ? {
-                ...item,
-                product,
-                quantity: Math.min(item.quantity + quantity, maxStock),
-              }
-            : item,
-        );
-      }
-      return [...prev, {product, quantity: Math.min(quantity, maxStock)}];
-    });
-    setLastAddedTitle(product.title);
-    setCartPulseTick((prev) => prev + 1);
-  }, []);
+  const inCartIdSet = useMemo(() => new Set(items.map((item) => item.product.id)), [items]);
 
-  const updateQuantity = useCallback((productId: string, quantity: number) => {
-    if (quantity <= 0) {
-      setItems((prev) => prev.filter((item) => item.product.id !== productId));
-      return;
-    }
-    setItems((prev) =>
-      prev.map((item) => {
+  const isInCart = useCallback(
+    (productId: string) => inCartIdSet.has(productId),
+    [inCartIdSet],
+  );
+
+  const toggleItem = useCallback(
+    (product: Product, quantity = 1): 'added' | 'removed' | 'noop' => {
+      const current = itemsRef.current;
+      const existing = current.find((item) => item.product.id === product.id);
+      if (existing) {
+        const next = current.filter((item) => item.product.id !== product.id);
+        itemsRef.current = next;
+        setItems(next);
+        cancelFlyForProduct(product.id);
+        setLastAddedTitle((prevTitle) => (prevTitle === product.title ? null : prevTitle));
+        setCartPulseTick((prev) => prev + 1);
+        return 'removed';
+      }
+
+      const maxStock = Math.max(0, Math.floor(product.stock));
+      const qty = Math.floor(quantity);
+      if (qty < 1 || maxStock <= 0) {
+        return 'noop';
+      }
+
+      const next = [...current, {product, quantity: Math.min(qty, maxStock)}];
+      itemsRef.current = next;
+      setItems(next);
+      setLastAddedTitle(product.title);
+      setCartPulseTick((prev) => prev + 1);
+      return 'added';
+    },
+    [cancelFlyForProduct, itemsRef],
+  );
+
+  const addItem = useCallback(
+    (product: Product, quantity = 1) => {
+      const current = itemsRef.current;
+      if (current.some((item) => item.product.id === product.id)) {
+        return;
+      }
+      const maxStock = Math.max(0, Math.floor(product.stock));
+      const qty = Math.floor(quantity);
+      if (qty < 1 || maxStock <= 0) return;
+
+      const next = [...current, {product, quantity: Math.min(qty, maxStock)}];
+      itemsRef.current = next;
+      setItems(next);
+      setLastAddedTitle(product.title);
+      setCartPulseTick((prev) => prev + 1);
+    },
+    [itemsRef],
+  );
+
+  const updateQuantity = useCallback(
+    (productId: string, quantity: number) => {
+      if (quantity <= 0) {
+        const next = itemsRef.current.filter((item) => item.product.id !== productId);
+        itemsRef.current = next;
+        setItems(next);
+        cancelFlyForProduct(productId);
+        return;
+      }
+      const next = itemsRef.current.map((item) => {
         if (item.product.id !== productId) return item;
         const maxStock = Math.max(0, Math.floor(item.product.stock));
         if (maxStock <= 0) return item;
@@ -174,17 +267,32 @@ export function CartProvider({children}: {children: ReactNode}) {
           ...item,
           quantity: Math.min(quantity, maxStock),
         };
-      }),
-    );
-  }, []);
+      });
+      itemsRef.current = next;
+      setItems(next);
+    },
+    [cancelFlyForProduct, itemsRef],
+  );
 
-  const removeItem = useCallback((productId: string) => {
-    setItems((prev) => prev.filter((item) => item.product.id !== productId));
-  }, []);
+  const removeItem = useCallback(
+    (productId: string) => {
+      const next = itemsRef.current.filter((item) => item.product.id !== productId);
+      itemsRef.current = next;
+      setItems(next);
+      cancelFlyForProduct(productId);
+    },
+    [cancelFlyForProduct, itemsRef],
+  );
 
   const clearCart = useCallback(() => {
+    itemsRef.current = [];
     setItems([]);
-  }, []);
+    setLastAddedTitle(null);
+    setFlyingItems([]);
+    flyTimersRef.allTimers.forEach((timerId) => window.clearTimeout(timerId));
+    flyTimersRef.allTimers.clear();
+    flyTimersRef.pulseByProduct.clear();
+  }, [flyTimersRef, itemsRef]);
 
   const totalCount = useMemo(
     () => items.reduce((sum, item) => sum + item.quantity, 0),
@@ -203,6 +311,8 @@ export function CartProvider({children}: {children: ReactNode}) {
       subtotal,
       lastAddedTitle,
       cartPulseTick,
+      isInCart,
+      toggleItem,
       addItem,
       flyToCart,
       dismissAddedToast,
@@ -216,6 +326,8 @@ export function CartProvider({children}: {children: ReactNode}) {
       subtotal,
       lastAddedTitle,
       cartPulseTick,
+      isInCart,
+      toggleItem,
       addItem,
       flyToCart,
       dismissAddedToast,
@@ -228,10 +340,11 @@ export function CartProvider({children}: {children: ReactNode}) {
   return (
     <CartContext.Provider value={value}>
       {children}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-[70] overflow-hidden"
-      >
+      <OverlayPortal>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[var(--z-popover)] overflow-hidden"
+        >
         <AnimatePresence>
           {flyingItems.map((fly) => {
             const dx = fly.endX - fly.startX;
@@ -277,7 +390,8 @@ export function CartProvider({children}: {children: ReactNode}) {
             );
           })}
         </AnimatePresence>
-      </div>
+        </div>
+      </OverlayPortal>
     </CartContext.Provider>
   );
 }

@@ -2,6 +2,7 @@ import {AnimatePresence, motion, useReducedMotion} from 'motion/react';
 import {useEffect, useState} from 'react';
 import {EASE_SMOOTH, SPRINGS} from '../lib/motion';
 import {MyBazarLogo} from './Logo';
+import {OverlayPortal} from './OverlayPortal';
 
 const SPLASH_KEY = 'mybazar_splash_seen';
 
@@ -59,25 +60,27 @@ export function SplashOverlay() {
   }, [visible, shouldReduceMotion]);
 
   return (
-    <AnimatePresence>
-      {visible && (
-        <motion.div
-          aria-hidden="true"
-          initial={{opacity: 1}}
-          exit={{opacity: 0}}
-          transition={{duration: 0.24, ease: EASE_SMOOTH}}
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-white dark:bg-[#0B1120] pointer-events-none"
-        >
+    <OverlayPortal>
+      <AnimatePresence>
+        {visible && (
           <motion.div
-            initial={{scale: 0.9, opacity: 0}}
-            animate={{scale: 1, opacity: 1}}
-            exit={{scale: 1.04, opacity: 0}}
-            transition={SPRINGS.snappy}
+            aria-hidden="true"
+            initial={{opacity: 1}}
+            exit={{opacity: 0}}
+            transition={{duration: 0.24, ease: EASE_SMOOTH}}
+            className="fixed inset-0 z-[var(--z-splash)] flex items-center justify-center bg-white dark:bg-[#0B1120] pointer-events-none"
           >
-            <MyBazarLogo />
+            <motion.div
+              initial={{scale: 0.9, opacity: 0}}
+              animate={{scale: 1, opacity: 1}}
+              exit={{scale: 1.04, opacity: 0}}
+              transition={SPRINGS.snappy}
+            >
+              <MyBazarLogo />
+            </motion.div>
           </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    </OverlayPortal>
   );
 }

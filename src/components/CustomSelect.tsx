@@ -1,6 +1,14 @@
 import {Check, ChevronDown} from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
-import {useEffect, useId, useRef, useState, type KeyboardEvent} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import {
   SPRINGS,
   dropdownScaleIn,
@@ -10,6 +18,8 @@ import {
   tapScale,
   useCanHover,
 } from '../lib/motion';
+import {useEscapeKey} from '../lib/useOverlayLock';
+import {OverlayPortal} from './OverlayPortal';
 
 export interface SelectOption {
   value: string;
@@ -30,6 +40,16 @@ interface CustomSelectProps {
   menuClassName?: string;
 }
 
+interface MenuCoords {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width?: number;
+  maxWidth: number;
+  maxHeight: number;
+  placement: 'bottom' | 'top';
+}
+
 export function CustomSelect({
   id,
   value,
@@ -45,16 +65,64 @@ export function CustomSelect({
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(-1);
+  const [coords, setCoords] = useState<MenuCoords | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const listboxId = useId();
   const canHover = useCanHover();
 
   const selectedIndex = options.findIndex((opt) => opt.value === value);
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : options[0];
 
+  const closeMenu = useCallback(() => setOpen(false), []);
+  useEscapeKey(open, closeMenu);
+
+  const updateCoords = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const gap = 8;
+
+    const spaceBelow = vh - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - gap - margin;
+    const placement: 'bottom' | 'top' =
+      spaceBelow < 180 && spaceAbove > spaceBelow ? 'top' : 'bottom';
+    const availableY = placement === 'top' ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(108, Math.min(256, availableY - 12));
+
+    const maxWidth =
+      variant === 'field' ? Math.max(120, vw - margin * 2) : Math.min(280, vw - margin * 2);
+    const width = variant === 'field' ? Math.min(rect.width, maxWidth) : undefined;
+    const measuredW =
+      width ?? Math.min(maxWidth, Math.max(rect.width, menuRef.current?.offsetWidth ?? 180));
+
+    let left = align === 'right' ? rect.right - measuredW : rect.left;
+    left = Math.max(margin, Math.min(left, vw - measuredW - margin));
+
+    setCoords({
+      top: placement === 'bottom' ? rect.bottom + gap : undefined,
+      bottom: placement === 'top' ? vh - rect.top + gap : undefined,
+      left,
+      width,
+      maxWidth,
+      maxHeight,
+      placement,
+    });
+  }, [align, variant]);
+
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -68,6 +136,21 @@ export function CustomSelect({
       setFocusedIndex(selectedIndex >= 0 ? selectedIndex : 0);
     }
   }, [open, selectedIndex, onOpenChange]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setCoords(null);
+      return;
+    }
+    updateCoords();
+    const onViewportChange = () => updateCoords();
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [open, updateCoords, options.length]);
 
   const selectOption = (nextValue: string) => {
     onChange(nextValue);
@@ -83,7 +166,7 @@ export function CustomSelect({
       return;
     }
 
-    if (e.key === 'Escape' || e.key === 'Tab') {
+    if (e.key === 'Tab') {
       setOpen(false);
       return;
     }
@@ -133,6 +216,7 @@ export function CustomSelect({
   return (
     <div ref={rootRef} className={`relative ${variant === 'field' ? 'w-full' : ''} ${className}`}>
       <motion.button
+        ref={triggerRef}
         id={id}
         type="button"
         role="combobox"
@@ -165,59 +249,71 @@ export function CustomSelect({
         </span>
       </motion.button>
 
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            id={listboxId}
-            role="listbox"
-            aria-label={ariaLabel}
-            variants={dropdownScaleIn}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            style={{transformOrigin: 'top'}}
-            className={`absolute top-full mt-2 z-50 rounded-2xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-[#111827] p-1.5 shadow-xl shadow-slate-900/10 dark:shadow-black/40 ${
-              variant === 'field' ? 'w-full' : 'min-w-full w-max max-w-[280px]'
-            } ${align === 'right' ? 'right-0' : 'left-0'} ${menuClassName}`}
-          >
+      <OverlayPortal>
+        <AnimatePresence>
+          {open && (
             <motion.div
-              variants={stagger(0.03)}
+              ref={menuRef}
+              id={listboxId}
+              role="listbox"
+              aria-label={ariaLabel}
+              variants={dropdownScaleIn}
               initial="hidden"
               animate="visible"
-              className="max-h-64 overflow-y-auto space-y-0.5"
+              exit="exit"
+              style={{
+                position: 'fixed',
+                top: coords?.top,
+                bottom: coords?.bottom,
+                left: coords?.left ?? 8,
+                width: coords?.width,
+                maxWidth: coords?.maxWidth ?? 'calc(100vw - 1rem)',
+                transformOrigin: coords?.placement === 'top' ? 'bottom' : 'top',
+              }}
+              className={`z-[var(--z-popover)] rounded-2xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-[#111827] p-1.5 shadow-xl shadow-slate-900/10 dark:shadow-black/40 ${
+                variant === 'field' ? '' : 'w-max'
+              } ${menuClassName}`}
             >
-              {options.map((option, index) => {
-                const isSelected = option.value === value;
-                const isFocused = index === focusedIndex;
-                return (
-                  <motion.button
-                    key={option.value}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    variants={index < 12 ? staggerListItem : undefined}
-                    onMouseEnter={() => setFocusedIndex(index)}
-                    onClick={() => selectOption(option.value)}
-                    whileTap={tapScale}
-                    className={`w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[var(--brand-soft)] text-[var(--brand)] font-semibold'
-                        : isFocused
-                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
-                          : 'text-slate-700 dark:text-slate-300 [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800'
-                    }`}
-                  >
-                    <span className="truncate">{option.label}</span>
-                    {isSelected && (
-                      <Check className="w-4 h-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
-                    )}
-                  </motion.button>
-                );
-              })}
+              <motion.div
+                variants={stagger(0.03)}
+                initial="hidden"
+                animate="visible"
+                style={{maxHeight: coords?.maxHeight ?? 256}}
+                className="overflow-y-auto overscroll-contain space-y-0.5"
+              >
+                {options.map((option, index) => {
+                  const isSelected = option.value === value;
+                  const isFocused = index === focusedIndex;
+                  return (
+                    <motion.button
+                      key={option.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      variants={index < 12 ? staggerListItem : undefined}
+                      onMouseEnter={() => setFocusedIndex(index)}
+                      onClick={() => selectOption(option.value)}
+                      whileTap={tapScale}
+                      className={`w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[var(--brand-soft)] text-[var(--brand)] font-semibold'
+                          : isFocused
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                            : 'text-slate-700 dark:text-slate-300 [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className="truncate">{option.label}</span>
+                      {isSelected && (
+                        <Check className="w-4 h-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                      )}
+                    </motion.button>
+                  );
+                })}
+              </motion.div>
             </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </div>
   );
 }

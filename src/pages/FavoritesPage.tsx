@@ -41,7 +41,13 @@ export function FavoritesPage() {
           const snap = await getDoc(doc(db, 'products', pid));
           if (!snap.exists()) return null;
           const mapped = mapFirestoreProduct(snap.id, snap.data());
-          if (mapped.is_active === false || isProductExpired(mapped)) return null;
+          if (
+            mapped.is_active === false ||
+            mapped.status === 'unpublished' ||
+            isProductExpired(mapped)
+          ) {
+            return null;
+          }
           return mapped;
         }),
       );
@@ -204,6 +210,7 @@ export function FavoritesPage() {
                       animate={{opacity: 1, scale: 1}}
                       exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, scale: 0.82}}
                       transition={{duration: 0.22, ease: [0.22, 1, 0.36, 1]}}
+                      className="h-full"
                     >
                       <ProductCard product={product} />
                     </motion.div>

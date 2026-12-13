@@ -22,6 +22,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import {OverlayPortal} from '../components/OverlayPortal';
 import {db} from '../firebase';
 import {SPRINGS} from '../lib/motion';
 import {useAuth} from './AuthContext';
@@ -262,40 +263,42 @@ export function FavoritesProvider({children}: {children: ReactNode}) {
   return (
     <FavoritesContext.Provider value={value}>
       {children}
-      <AnimatePresence>
-        {favoriteError && (
-          <motion.div
-            key={favoriteError}
-            role="alert"
-            aria-live="assertive"
-            initial={{opacity: 0, x: 44, y: -10, scale: 0.95}}
-            animate={{opacity: 1, x: 0, y: 0, scale: 1}}
-            exit={{opacity: 0, x: 32, scale: 0.95}}
-            transition={SPRINGS.snappy}
-            className="fixed top-[var(--toast-top,5rem)] right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-2xl border border-red-200 dark:border-red-900/70 bg-white dark:bg-[#111827] px-4 py-3 shadow-xl flex items-start gap-3 overflow-hidden transition-[top] duration-300 ease-out"
-          >
-            <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" aria-hidden="true" />
-            <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 leading-snug">
-              {favoriteError}
-            </p>
-            <button
-              type="button"
-              onClick={clearFavoriteError}
-              aria-label="Закрыть уведомление об ошибке"
-              className="p-1 rounded-full text-slate-400 [@media(hover:hover)]:hover:text-slate-700 dark:[@media(hover:hover)]:hover:text-slate-200 [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800 shrink-0 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+      <OverlayPortal>
+        <AnimatePresence>
+          {favoriteError && (
             <motion.div
-              initial={{scaleX: 1}}
-              animate={{scaleX: 0}}
-              transition={{duration: 4.5, ease: 'linear'}}
-              style={{transformOrigin: 'left'}}
-              className="absolute bottom-0 inset-x-0 h-[3px] bg-red-500"
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+              key={favoriteError}
+              role="alert"
+              aria-live="assertive"
+              initial={{opacity: 0, x: 44, y: -10, scale: 0.95}}
+              animate={{opacity: 1, x: 0, y: 0, scale: 1}}
+              exit={{opacity: 0, x: 32, scale: 0.95}}
+              transition={SPRINGS.snappy}
+              className="fixed top-[var(--toast-top,5rem)] right-4 z-[var(--z-toast)] max-w-sm w-[calc(100vw-2rem)] rounded-2xl border border-red-200 dark:border-red-900/70 bg-white dark:bg-[#111827] px-4 py-3 shadow-xl flex items-start gap-3 overflow-hidden transition-[top] duration-300 ease-out"
+            >
+              <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 leading-snug">
+                {favoriteError}
+              </p>
+              <button
+                type="button"
+                onClick={clearFavoriteError}
+                aria-label="Закрыть уведомление об ошибке"
+                className="p-1 rounded-full text-slate-400 [@media(hover:hover)]:hover:text-slate-700 dark:[@media(hover:hover)]:hover:text-slate-200 [@media(hover:hover)]:hover:bg-slate-100 dark:[@media(hover:hover)]:hover:bg-slate-800 shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <motion.div
+                initial={{scaleX: 1}}
+                animate={{scaleX: 0}}
+                transition={{duration: 4.5, ease: 'linear'}}
+                style={{transformOrigin: 'left'}}
+                className="absolute bottom-0 inset-x-0 h-[3px] bg-red-500"
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </FavoritesContext.Provider>
   );
 }

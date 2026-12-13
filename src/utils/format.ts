@@ -3,13 +3,16 @@ export function formatUzs(amount: number): string {
   return `${new Intl.NumberFormat('ru-RU').format(safeValue)} сум`;
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
 export function sanitizeImageUrl(url?: string): string | null {
   if (!url || typeof url !== 'string') return null;
   const trimmed = url.trim();
   if (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
-    trimmed.startsWith('/')
+    trimmed.startsWith('/') ||
+    SAFE_DATA_IMAGE_RE.test(trimmed)
   ) {
     return trimmed;
   }

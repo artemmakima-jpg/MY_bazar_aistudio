@@ -26,9 +26,17 @@ import {
 } from '../lib/motion';
 import {formatUzs} from '../utils/format';
 import {create14DayExpiryDate, normalizeProductCategory} from '../utils/firestoreProducts';
+import {processProductPhotoFile} from '../utils/productPhotos';
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_PHOTOS_COUNT = 5;
 const HIGHLIGHT_LISTING_KEY = 'mybazar_highlighted_listing_id';
+
+interface SelectedPhotoEntry {
+  key: string;
+  file: File;
+  previewUrl: string;
+}
 
 const PUBLISH_CONFETTI = [
   {x: -64, y: -58, r: -45, color: '#0064D2'},
@@ -60,8 +68,7 @@ export function SellPage() {
   const [sellerName, setSellerName] = useState('');
   const [sellerPhone, setSellerPhone] = useState('');
 
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [photoEntries, setPhotoEntries] = useState<SelectedPhotoEntry[]>([]);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
 
@@ -71,8 +78,15 @@ export function SellPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [shakeTick, setShakeTick] = useState(0);
-  const [focusedField, setFocusedField] = useState<string | null>(null);
+
   const burstTimerRef = useRef<number | null>(null);
+  const submittingRef = useRef(false);
+  const pendingProductIdRef = useRef<string | null>(null);
+  const photoEntriesRef = useRef<SelectedPhotoEntry[]>([]);
+
+  useEffect(() => {
+    photoEntriesRef.current = photoEntries;
+  }, [photoEntries]);
 
   useEffect(() => {
     if (user?.displayName && !sellerName) {
@@ -88,11 +102,11 @@ export function SellPage() {
 
   useEffect(() => {
     return () => {
-      if (photoPreviewUrl) {
-        URL.revokeObjectURL(photoPreviewUrl);
+      for (const entry of photoEntriesRef.current) {
+        URL.revokeObjectURL(entry.previewUrl);
       }
     };
-  }, [photoPreviewUrl]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -116,35 +130,58 @@ export function SellPage() {
 
   const triggerShake = () => setShakeTick((n) => n + 1);
 
-  const applyPhotoFile = (file: File | undefined): boolean => {
-    if (!file) return false;
+  const applyPhotoFiles = (fileList: FileList | null | undefined, append = false): boolean => {
+    if (!fileList || fileList.length === 0) return false;
 
-    if (!file.type.startsWith('image/')) {
-      setPhotoError('Можно загрузить только файл изображения (JPG, PNG, WEBP, GIF).');
+    const incomingFiles = Array.from(fileList);
+    for (const file of incomingFiles) {
+      if (!file.type.startsWith('image/')) {
+        setPhotoError('Можно загрузить только файл изображения (JPG, PNG, WEBP, GIF).');
+        triggerShake();
+        return false;
+      }
+      if (file.size > MAX_PHOTO_BYTES) {
+        setPhotoError('Размер изображения превышает 5 МБ. Выберите файл поменьше.');
+        triggerShake();
+        return false;
+      }
+    }
+
+    const baseList = append ? photoEntriesRef.current : [];
+    const availableSlots = MAX_PHOTOS_COUNT - baseList.length;
+    if (availableSlots <= 0) {
+      setPhotoError(`Можно прикрепить не более ${MAX_PHOTOS_COUNT} фотографий.`);
       triggerShake();
       return false;
     }
 
-    if (file.size > MAX_PHOTO_BYTES) {
-      setPhotoError('Размер изображения превышает 5 МБ. Выберите файл поменьше.');
-      triggerShake();
-      return false;
-    }
+    const accepted = incomingFiles.slice(0, availableSlots);
+    const nextAdded: SelectedPhotoEntry[] = accepted.map((file) => ({
+      key: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
 
-    if (photoPreviewUrl) {
-      URL.revokeObjectURL(photoPreviewUrl);
+    if (!append) {
+      for (const prev of photoEntriesRef.current) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
     }
 
     setPhotoError(null);
-    setPhotoFile(file);
-    setPhotoPreviewUrl(URL.createObjectURL(file));
+    setPhotoEntries([...baseList, ...nextAdded]);
+    if (incomingFiles.length > availableSlots) {
+      setPhotoError(`Добавлены первые ${availableSlots} фото (максимум ${MAX_PHOTOS_COUNT}).`);
+    }
     return true;
   };
 
   const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
     setPhotoError(null);
-    const file = e.target.files?.[0];
-    if (!applyPhotoFile(file)) {
+    const append = photoEntriesRef.current.length > 0;
+    if (!applyPhotoFiles(e.target.files, append)) {
+      e.target.value = '';
+    } else {
       e.target.value = '';
     }
   };
@@ -165,16 +202,25 @@ export function SellPage() {
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingPhoto(false);
-    const file = e.dataTransfer.files?.[0];
-    applyPhotoFile(file);
+    applyPhotoFiles(e.dataTransfer.files, false);
   };
 
-  const clearPhoto = () => {
-    if (photoPreviewUrl) {
-      URL.revokeObjectURL(photoPreviewUrl);
+  const removePhotoAt = (key: string) => {
+    setPhotoEntries((prev) => {
+      const target = prev.find((item) => item.key === key);
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((item) => item.key !== key);
+    });
+    setPhotoError(null);
+  };
+
+  const clearPhotos = () => {
+    for (const entry of photoEntriesRef.current) {
+      URL.revokeObjectURL(entry.previewUrl);
     }
-    setPhotoFile(null);
-    setPhotoPreviewUrl(null);
+    setPhotoEntries([]);
     setPhotoError(null);
   };
 
@@ -185,7 +231,9 @@ export function SellPage() {
     setStock('1');
     setCondition('new');
     setSellerPhone('');
-    clearPhoto();
+    clearPhotos();
+    pendingProductIdRef.current = null;
+    submittingRef.current = false;
     setSubmitError(null);
     setPublishBurst(false);
     setSubmittedSuccess(false);
@@ -209,7 +257,7 @@ export function SellPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submittingRef.current || publishBurst || submittedSuccess) return;
     setSubmitError(null);
     setPhotoError(null);
 
@@ -264,30 +312,26 @@ export function SellPage() {
       return;
     }
 
-    if (!photoFile) {
+    if (photoEntries.length === 0) {
       setPhotoError('Прикрепите фотографию товара (до 5 МБ).');
       triggerShake();
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
-      const uploadForm = new FormData();
-      uploadForm.append('photo', photoFile);
-      const uploadRes = await fetch('/api/uploads', {
-        method: 'POST',
-        body: uploadForm,
-      });
-      const uploadData = (await uploadRes.json()) as {imageUrl?: string; error?: string};
-      if (!uploadRes.ok || !uploadData.imageUrl) {
-        throw new Error(uploadData.error || 'Не удалось загрузить фотографию');
-      }
+      const processedPhotos = await Promise.all(
+        photoEntries.map((entry) => processProductPhotoFile(entry.file)),
+      );
 
       const normalizedCat = normalizeProductCategory(rawCategory, rawCategory);
       const categoryId = normalizedCat.categoryId;
       const categoryName = normalizedCat.categoryName;
 
-      const productId = `item-${crypto.randomUUID()}`;
+      const productId = pendingProductIdRef.current ?? `item-${crypto.randomUUID()}`;
+      pendingProductIdRef.current = productId;
+
       const batch = writeBatch(db);
       const productRef = doc(db, 'products', productId);
       const contactRef = doc(db, 'products', productId, 'private', 'contact');
@@ -299,7 +343,7 @@ export function SellPage() {
         currency: 'UZS',
         categoryId,
         categoryName,
-        imageUrl: uploadData.imageUrl,
+        thumb: processedPhotos[0].thumb,
         description: trimmedDescription,
         sellerName: trimmedSellerName,
         sellerUid: user.uid,
@@ -307,6 +351,7 @@ export function SellPage() {
         condition,
         deliveryText: 'Доставка по согласованию с продавцом',
         is_active: false,
+        status: 'pending',
         hasSellerPhone: true,
         createdAt: serverTimestamp(),
         expiresAt: Timestamp.fromDate(create14DayExpiryDate()),
@@ -319,12 +364,29 @@ export function SellPage() {
         createdAt: serverTimestamp(),
       });
 
+      processedPhotos.forEach((photo, idx) => {
+        const photoId = `photo-${idx}`;
+        batch.set(doc(db, 'products', productId, 'photos', photoId), {
+          id: photoId,
+          url: photo.full,
+          order: idx,
+          sellerUid: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      });
+
       try {
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `products/${productId}`);
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `products/${productId}`);
+        } catch {
+          // Structured error logged for diagnostics; keep user-facing message friendly
+        }
+        throw new Error('Не удалось сохранить объявление. Попробуйте ещё раз.');
       }
 
+      pendingProductIdRef.current = null;
       setUploadProgress(100);
       try {
         window.sessionStorage.setItem(HIGHLIGHT_LISTING_KEY, productId);
@@ -332,6 +394,7 @@ export function SellPage() {
         // Ignore restricted sessionStorage
       }
       setSubmitting(false);
+      submittingRef.current = false;
       setPublishBurst(true);
       if (burstTimerRef.current !== null) {
         window.clearTimeout(burstTimerRef.current);
@@ -339,7 +402,7 @@ export function SellPage() {
       burstTimerRef.current = window.setTimeout(() => {
         setPublishBurst(false);
         setSubmittedSuccess(true);
-        clearPhoto();
+        clearPhotos();
         burstTimerRef.current = null;
       }, shouldReduceMotion ? 160 : 720);
     } catch (err) {
@@ -348,6 +411,7 @@ export function SellPage() {
       );
       triggerShake();
       setSubmitting(false);
+      submittingRef.current = false;
     }
   };
 
@@ -465,6 +529,8 @@ export function SellPage() {
     );
   }
 
+  const primaryPhoto = photoEntries[0];
+
   return (
     <motion.div
       variants={fadeUpCompact}
@@ -494,14 +560,12 @@ export function SellPage() {
           </h2>
 
           <div>
-            <motion.label
+            <label
               htmlFor="sell-title"
-              animate={{y: focusedField === 'title' || title.length > 0 ? -2 : 0}}
-              transition={{duration: 0.16, ease: EASE_SMOOTH}}
               className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
             >
               Название товара
-            </motion.label>
+            </label>
             <div className="relative">
               <input
                 id="sell-title"
@@ -510,8 +574,6 @@ export function SellPage() {
                 minLength={3}
                 maxLength={120}
                 value={title}
-                onFocus={() => setFocusedField('title')}
-                onBlur={() => setFocusedField(null)}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Например: Смартфон, кофеварка или велосипед"
                 className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 transition-colors ${
@@ -550,14 +612,12 @@ export function SellPage() {
             </div>
 
             <div>
-              <motion.label
+              <label
                 htmlFor="sell-price"
-                animate={{y: focusedField === 'price' || price.length > 0 ? -2 : 0}}
-                transition={{duration: 0.16, ease: EASE_SMOOTH}}
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Цена, сум (шаг 1 000)
-              </motion.label>
+              </label>
               <div className="relative">
                 <input
                   id="sell-price"
@@ -567,8 +627,6 @@ export function SellPage() {
                   step={1000}
                   inputMode="numeric"
                   value={price}
-                  onFocus={() => setFocusedField('price')}
-                  onBlur={() => setFocusedField(null)}
                   onChange={(e) => setPrice(e.target.value)}
                   placeholder="Например: 850000"
                   className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-16 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 tabular-nums transition-colors ${
@@ -585,7 +643,7 @@ export function SellPage() {
                         ? {scale: [1, 1.14, 1]}
                         : {scale: 1}
                     }
-                    transition={SPRINGS.bouncy}
+                    transition={{duration: 0.28, ease: 'easeOut'}}
                     className="text-xs font-medium text-slate-400 dark:text-slate-500"
                   >
                     сум
@@ -607,14 +665,12 @@ export function SellPage() {
             </div>
 
             <div>
-              <motion.label
+              <label
                 htmlFor="sell-stock"
-                animate={{y: focusedField === 'stock' ? -2 : 0}}
-                transition={{duration: 0.16, ease: EASE_SMOOTH}}
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Количество, шт.
-              </motion.label>
+              </label>
               <div className="relative">
                 <input
                   id="sell-stock"
@@ -625,8 +681,6 @@ export function SellPage() {
                   step={1}
                   inputMode="numeric"
                   value={stock}
-                  onFocus={() => setFocusedField('stock')}
-                  onBlur={() => setFocusedField(null)}
                   onChange={(e) => setStock(e.target.value)}
                   placeholder="1"
                   className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 tabular-nums transition-colors ${
@@ -679,14 +733,12 @@ export function SellPage() {
           </div>
 
           <div>
-            <motion.label
+            <label
               htmlFor="sell-description"
-              animate={{y: focusedField === 'description' || description.length > 0 ? -2 : 0}}
-              transition={{duration: 0.16, ease: EASE_SMOOTH}}
               className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
             >
               Описание
-            </motion.label>
+            </label>
             <div className="relative">
               <textarea
                 id="sell-description"
@@ -695,8 +747,6 @@ export function SellPage() {
                 maxLength={3000}
                 rows={4}
                 value={description}
-                onFocus={() => setFocusedField('description')}
-                onBlur={() => setFocusedField(null)}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Опишите состояние, комплектацию, характеристики и условия передачи товара"
                 className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 transition-colors ${
@@ -732,7 +782,7 @@ export function SellPage() {
             </span>
 
             <AnimatePresence mode="wait" initial={false}>
-              {photoPreviewUrl ? (
+              {primaryPhoto ? (
                 <motion.div
                   key="photo-preview"
                   layout={!shouldReduceMotion}
@@ -740,66 +790,111 @@ export function SellPage() {
                   animate={{opacity: 1, scale: 1}}
                   exit={shouldReduceMotion ? {opacity: 0} : {opacity: 0, scale: 0.8}}
                   transition={SPRINGS.snappy}
-                  className="relative rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-3 flex items-center gap-4"
+                  className="relative rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-3 space-y-3"
                 >
-                  <div className="relative w-24 h-24 shrink-0">
-                    <img
-                      src={photoPreviewUrl}
-                      alt="Предпросмотр фото товара"
-                      className="w-24 h-24 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
-                    />
-                    {/* Circular SVG Upload Progress Ring (#87) */}
-                    <AnimatePresence>
-                      {submitting && (
-                        <motion.div
-                          initial={{opacity: 0}}
-                          animate={{opacity: 1}}
-                          exit={{opacity: 0}}
-                          className="absolute inset-0 rounded-xl bg-slate-900/55 flex items-center justify-center"
-                        >
-                          <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90" aria-hidden="true">
-                            <circle
-                              cx="22"
-                              cy="22"
-                              r="17"
-                              fill="none"
-                              stroke="rgba(255,255,255,0.28)"
-                              strokeWidth="3.5"
-                            />
-                            <motion.circle
-                              cx="22"
-                              cy="22"
-                              r="17"
-                              fill="none"
-                              stroke="#FFFFFF"
-                              strokeWidth="3.5"
-                              strokeLinecap="round"
-                              initial={{pathLength: 0.12}}
-                              animate={{pathLength: Math.max(0.12, uploadProgress / 100)}}
-                              transition={{duration: 0.25, ease: 'easeOut'}}
-                            />
-                          </svg>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
+                  <div className="flex items-center gap-4">
+                    <div className="relative w-24 h-24 shrink-0">
+                      <img
+                        src={primaryPhoto.previewUrl}
+                        alt="Предпросмотр фото товара"
+                        className="w-24 h-24 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                      />
+                      {/* Circular SVG Upload Progress Ring (#87) */}
+                      <AnimatePresence>
+                        {submitting && (
+                          <motion.div
+                            initial={{opacity: 0}}
+                            animate={{opacity: 1}}
+                            exit={{opacity: 0}}
+                            className="absolute inset-0 rounded-xl bg-slate-900/55 flex items-center justify-center"
+                          >
+                            <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90" aria-hidden="true">
+                              <circle
+                                cx="22"
+                                cy="22"
+                                r="17"
+                                fill="none"
+                                stroke="rgba(255,255,255,0.28)"
+                                strokeWidth="3.5"
+                              />
+                              <motion.circle
+                                cx="22"
+                                cy="22"
+                                r="17"
+                                fill="none"
+                                stroke="#FFFFFF"
+                                strokeWidth="3.5"
+                                strokeLinecap="round"
+                                initial={{pathLength: 0.12}}
+                                animate={{pathLength: Math.max(0.12, uploadProgress / 100)}}
+                                transition={{duration: 0.25, ease: 'easeOut'}}
+                              />
+                            </svg>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {photoEntries.length > 1
+                          ? `${primaryPhoto.file.name} (+ ещё ${photoEntries.length - 1})`
+                          : primaryPhoto.file.name}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        {(primaryPhoto.file.size / (1024 * 1024)).toFixed(2)} МБ
+                      </p>
+                    </div>
+                    {photoEntries.length < MAX_PHOTOS_COUNT && (
+                      <label
+                        htmlFor="sell-photo-add"
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[var(--brand)] hover:text-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Добавить</span>
+                        <input
+                          id="sell-photo-add"
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          disabled={submitting}
+                          onChange={handlePhotoChange}
+                          className="sr-only"
+                        />
+                      </label>
+                    )}
+                    <MotionButton
+                      type="button"
+                      disabled={submitting}
+                      onClick={clearPhotos}
+                      aria-label="Удалить фото"
+                      className="p-2 rounded-full text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </MotionButton>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                      {photoFile?.name}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {photoFile ? `${(photoFile.size / (1024 * 1024)).toFixed(2)} МБ` : ''}
-                    </p>
-                  </div>
-                  <MotionButton
-                    type="button"
-                    disabled={submitting}
-                    onClick={clearPhoto}
-                    aria-label="Удалить фото"
-                    className="p-2 rounded-full text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer disabled:opacity-40"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </MotionButton>
+
+                  {photoEntries.length > 1 && (
+                    <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-800">
+                      {photoEntries.map((entry, idx) => (
+                        <div key={entry.key} className="relative w-16 h-16 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
+                          <img
+                            src={entry.previewUrl}
+                            alt={`Фото ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => removePhotoAt(entry.key)}
+                            aria-label={`Удалить фото ${idx + 1}`}
+                            className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-slate-900/70 text-white flex items-center justify-center hover:bg-red-600 transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </motion.div>
               ) : (
                 <motion.label
@@ -834,6 +929,7 @@ export function SellPage() {
                     id="sell-photo"
                     type="file"
                     accept="image/*"
+                    multiple
                     onChange={handlePhotoChange}
                     className="sr-only"
                   />
@@ -868,14 +964,12 @@ export function SellPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <motion.label
+              <label
                 htmlFor="sell-seller-name"
-                animate={{y: focusedField === 'sellerName' || sellerName.length > 0 ? -2 : 0}}
-                transition={{duration: 0.16, ease: EASE_SMOOTH}}
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Имя продавца
-              </motion.label>
+              </label>
               <div className="relative">
                 <input
                   id="sell-seller-name"
@@ -884,8 +978,6 @@ export function SellPage() {
                   minLength={2}
                   maxLength={80}
                   value={sellerName}
-                  onFocus={() => setFocusedField('sellerName')}
-                  onBlur={() => setFocusedField(null)}
                   onChange={(e) => setSellerName(e.target.value)}
                   placeholder="Как к вам обращаться"
                   className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 transition-colors ${
@@ -904,14 +996,12 @@ export function SellPage() {
             </div>
 
             <div>
-              <motion.label
+              <label
                 htmlFor="sell-seller-phone"
-                animate={{y: focusedField === 'sellerPhone' || sellerPhone.length > 0 ? -2 : 0}}
-                transition={{duration: 0.16, ease: EASE_SMOOTH}}
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Телефон продавца
-              </motion.label>
+              </label>
               <div className="relative">
                 <input
                   id="sell-seller-phone"
@@ -920,8 +1010,6 @@ export function SellPage() {
                   minLength={7}
                   maxLength={30}
                   value={sellerPhone}
-                  onFocus={() => setFocusedField('sellerPhone')}
-                  onBlur={() => setFocusedField(null)}
                   onChange={(e) => setSellerPhone(e.target.value)}
                   placeholder="+998 90 123 45 67"
                   className={`w-full rounded-xl border bg-white dark:bg-[#0F172A] pl-4 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 tabular-nums transition-colors ${

@@ -20,6 +20,8 @@ export interface Product {
   categoryId: string;
   categoryName: string;
   imageUrl?: string;
+  thumb?: string;
+  photos?: string[];
   gallery?: string[];
   description: string;
   specs?: ProductSpec[];
@@ -32,7 +34,19 @@ export interface Product {
   createdAt?: string;
   expiresAt?: string;
   is_active?: boolean;
+  status?: 'pending' | 'active' | 'unpublished';
+  unpublishReason?: string;
+  unpublishedAt?: string;
+  unpublishedBy?: string;
   hasSellerPhone?: boolean;
+}
+
+export interface ProductPhotoDoc {
+  id: string;
+  url: string;
+  order: number;
+  sellerUid?: string;
+  createdAt?: string;
 }
 
 export interface AdminModerationProduct extends Product {

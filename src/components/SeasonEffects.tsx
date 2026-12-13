@@ -29,7 +29,7 @@ const MAX_FPS_DELTA_MS = 24;
 const PERF_WINDOW_MS = 2000;
 
 function getTargetParticleCount(width: number, season: ActiveSeason): number {
-  const base = width >= 1024 ? 120 : width >= 640 ? 70 : 40;
+  const base = width >= 1024 ? 132 : width >= 640 ? 78 : 42;
   // Halloween dry leaves + dust are deliberately calmer/sparser
   if (season === 'halloween') {
     return Math.round(base * 0.65);
@@ -51,26 +51,130 @@ function createOffscreenSprite(
   return canvas;
 }
 
+function drawCrystalSnowflake(
+  ctx: CanvasRenderingContext2D,
+  c: number,
+  variant: 0 | 1 | 2,
+  isDark: boolean,
+) {
+  ctx.save();
+  ctx.translate(c, c);
+
+  const mainStroke = isDark ? 'rgba(240, 249, 255, 0.98)' : 'rgba(255, 255, 255, 0.98)';
+  const rimStroke = isDark ? 'rgba(125, 211, 252, 0.65)' : 'rgba(14, 165, 233, 0.58)';
+
+  const drawArms = (strokeColor: string, extraWidth: number) => {
+    ctx.strokeStyle = strokeColor;
+    ctx.fillStyle = strokeColor;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const radius = variant === 0 ? 22 : variant === 1 ? 21 : 23;
+
+    for (let arm = 0; arm < 6; arm++) {
+      ctx.save();
+      ctx.rotate((Math.PI / 3) * arm);
+
+      // Main spine
+      ctx.lineWidth = (variant === 1 ? 2.1 : 1.8) + extraWidth;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, -radius);
+      ctx.stroke();
+
+      if (variant === 0) {
+        // Classic dendritic crystal: two V-pairs + diamond tip
+        ctx.lineWidth = 1.45 + extraWidth;
+        for (const [yOff, len] of [
+          [-9, 5.5],
+          [-15.5, 6.2],
+        ]) {
+          ctx.beginPath();
+          ctx.moveTo(0, yOff);
+          ctx.lineTo(-len, yOff - len * 0.72);
+          ctx.moveTo(0, yOff);
+          ctx.lineTo(len, yOff - len * 0.72);
+          ctx.stroke();
+        }
+      } else if (variant === 1) {
+        // Faceted star crystal: spear tip + mid cross-bar
+        ctx.lineWidth = 1.55 + extraWidth;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, -11);
+        ctx.lineTo(0, -15);
+        ctx.lineTo(4.5, -11);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, -radius - 1);
+        ctx.lineTo(2.4, -radius + 3.8);
+        ctx.lineTo(0, -radius + 5.5);
+        ctx.lineTo(-2.4, -radius + 3.8);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        // Fern crystal: three delicate chevrons along each arm
+        ctx.lineWidth = 1.3 + extraWidth;
+        for (const [yOff, len] of [
+          [-7, 3.8],
+          [-12.5, 5.2],
+          [-17.5, 3.6],
+        ]) {
+          ctx.beginPath();
+          ctx.moveTo(0, yOff);
+          ctx.lineTo(-len, yOff - len * 0.65);
+          ctx.moveTo(0, yOff);
+          ctx.lineTo(len, yOff - len * 0.65);
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // Center hexagonal core
+    ctx.lineWidth = 1.4 + extraWidth;
+    ctx.beginPath();
+    const hexR = variant === 1 ? 5.2 : 4.2;
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i;
+      const px = Math.cos(a) * hexR;
+      const py = Math.sin(a) * hexR;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  };
+
+  // Cool sky-blue contrast halo first, then crisp white crystal on top
+  drawArms(rimStroke, 1.9);
+  drawArms(mainStroke, 0);
+
+  ctx.restore();
+}
+
 function buildSpritesForSeason(
   season: ActiveSeason,
   isDark: boolean,
 ): HTMLCanvasElement[] {
   if (season === 'winter') {
-    // Soft radial snowflakes without icon/emoji stars (3 blur profiles)
-    return [0, 1, 2].map((variant) =>
-      createOffscreenSprite(44, (ctx, c) => {
-        const radius = variant === 0 ? 18 : variant === 1 ? 15 : 13;
+    // 3 soft radial depth flakes + 3 geometric crystal snowflakes
+    const softFlakes = [0, 1, 2].map((variant) =>
+      createOffscreenSprite(48, (ctx, c) => {
+        const radius = variant === 0 ? 14 : variant === 1 ? 17 : 21;
         const grad = ctx.createRadialGradient(c, c, 0, c, c, radius);
         if (isDark) {
           grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-          grad.addColorStop(0.42, 'rgba(224, 242, 254, 0.72)');
-          grad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+          grad.addColorStop(0.42, 'rgba(224, 242, 254, 0.78)');
+          grad.addColorStop(0.75, 'rgba(125, 211, 252, 0.28)');
+          grad.addColorStop(1, 'rgba(125, 211, 252, 0)');
         } else {
-          // Subtle cool ice-blue outer rim so round snowflakes read clearly on light frosty surfaces
-          grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-          grad.addColorStop(0.45, 'rgba(219, 238, 254, 0.85)');
-          grad.addColorStop(0.75, 'rgba(147, 197, 253, 0.34)');
-          grad.addColorStop(1, 'rgba(147, 197, 253, 0)');
+          // Clear ice-blue rim so soft snowflakes read unmistakably on pale winter surfaces
+          grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+          grad.addColorStop(0.45, 'rgba(224, 242, 254, 0.92)');
+          grad.addColorStop(0.72, 'rgba(56, 189, 248, 0.44)');
+          grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
         }
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -78,6 +182,14 @@ function buildSpritesForSeason(
         ctx.fill();
       }),
     );
+
+    const crystals = ([0, 1, 2] as const).map((variant) =>
+      createOffscreenSprite(64, (ctx, c) => {
+        drawCrystalSnowflake(ctx, c, variant, isDark);
+      }),
+    );
+
+    return [...softFlakes, ...crystals];
   }
 
   if (season === 'halloween') {
@@ -185,18 +297,45 @@ function createParticle(
   let spriteIndex = Math.floor(Math.random() * spriteCount);
 
   if (season === 'winter') {
-    // Snowflakes radius 1..6 px -> diameter ~3..14 px scaled with soft radial glow
-    const baseRadius =
+    // 3 distinct depth layers: far small soft flakes, mid crystals + soft flakes, near large crystals + bokeh
+    const isCrystal =
       layer === 0
-        ? 1.1 + Math.random() * 1.3
+        ? Math.random() < 0.25
         : layer === 1
-          ? 2.2 + Math.random() * 1.8
-          : 3.8 + Math.random() * 2.2;
-    size = baseRadius * 3.1;
-    vy = (22 + Math.random() * 18) * speedScale;
-    vx = (Math.random() - 0.5) * 8;
-    opacity = layer === 0 ? 0.34 + Math.random() * 0.16 : layer === 1 ? 0.56 + Math.random() * 0.18 : 0.72;
-    spriteIndex = layer;
+          ? Math.random() < 0.58
+          : Math.random() < 0.65;
+
+    if (isCrystal) {
+      spriteIndex = 3 + Math.floor(Math.random() * 3);
+      size =
+        layer === 0
+          ? 8 + Math.random() * 4
+          : layer === 1
+            ? 13 + Math.random() * 7
+            : 21 + Math.random() * 11;
+    } else {
+      spriteIndex = layer;
+      size =
+        layer === 0
+          ? 5 + Math.random() * 4
+          : layer === 1
+            ? 9 + Math.random() * 6
+            : 16 + Math.random() * 10;
+    }
+
+    vy =
+      layer === 0
+        ? 15 + Math.random() * 10
+        : layer === 1
+          ? 30 + Math.random() * 18
+          : 54 + Math.random() * 28;
+    vx = (Math.random() - 0.5) * (layer === 2 ? 14 : 9);
+    opacity =
+      layer === 0
+        ? 0.44 + Math.random() * 0.2
+        : layer === 1
+          ? 0.72 + Math.random() * 0.22
+          : 0.76 + Math.random() * 0.18;
   } else if (season === 'halloween') {
     const isEmber = Math.random() < 0.35;
     spriteIndex = isEmber ? spriteCount - 1 : Math.floor(Math.random() * Math.max(1, spriteCount - 1));
@@ -428,6 +567,8 @@ function DualDepthCanvases({
           // 3D tumble illusion via horizontal scaling
           const scaleX = 0.25 + 0.75 * Math.abs(Math.cos(p.tilt));
           ctx.scale(scaleX, 1);
+        } else if (season === 'winter' && p.spriteIndex >= 3) {
+          ctx.rotate(p.rotation);
         }
 
         ctx.drawImage(sprite, -p.size / 2, -p.size / 2, p.size, p.size);
@@ -472,14 +613,14 @@ function DualDepthCanvases({
       <canvas
         ref={backCanvasRef}
         aria-hidden="true"
-        className="fixed inset-0 z-[1] pointer-events-none"
+        className="fixed inset-0 z-[var(--z-content)] pointer-events-none"
       />
       <canvas
         ref={frontCanvasRef}
         aria-hidden="true"
-        className={`fixed inset-0 z-30 pointer-events-none opacity-[0.46] ${
-          showForeground ? '' : 'hidden'
-        }`}
+        className={`fixed inset-0 z-[var(--z-season-front)] pointer-events-none ${
+          season === 'winter' ? 'opacity-[0.82]' : 'opacity-[0.52]'
+        } ${showForeground ? '' : 'hidden'}`}
       />
     </>
   );
@@ -569,7 +710,7 @@ function HalloweenBatFlyover({reducedMotion}: {reducedMotion: boolean}) {
         opacity: [0, 0.72, 0.72, 0],
       }}
       transition={{duration: 4.6, ease: 'easeInOut'}}
-      className="fixed top-0 left-0 z-[1] pointer-events-none"
+      className="fixed top-0 left-0 z-[var(--z-content)] pointer-events-none"
     >
       <motion.svg
         width="44"
@@ -595,7 +736,7 @@ function PendulumSpider({reducedMotion}: {reducedMotion: boolean}) {
   return (
     <div
       aria-hidden="true"
-      className={`fixed top-16 md:top-[68px] right-4 sm:right-7 z-[1] pointer-events-none ${
+      className={`fixed top-16 md:top-[68px] right-4 sm:right-7 z-[var(--z-content)] pointer-events-none ${
         reducedMotion ? '' : 'halloween-spider-pendulum'
       }`}
     >
@@ -656,17 +797,17 @@ export function SeasonEffects() {
             />
           )}
 
-          {/* WINTER DECOR: Light Frost Vignette on Edges */}
+          {/* WINTER DECOR: Crisp Frost Vignette on Edges */}
           {siteStyle === 'winter' && (
             <div
-              className="fixed inset-0 z-[1] pointer-events-none"
+              className="fixed inset-0 z-[var(--z-content)] pointer-events-none"
               style={{
                 background: isDark
-                  ? 'radial-gradient(ellipse at center, transparent 58%, rgba(56, 189, 248, 0.10) 100%)'
-                  : 'radial-gradient(ellipse at center, transparent 58%, rgba(186, 230, 253, 0.34) 100%)',
+                  ? 'radial-gradient(ellipse at center, transparent 54%, rgba(56, 189, 248, 0.14) 100%)'
+                  : 'radial-gradient(ellipse at center, transparent 56%, rgba(125, 211, 252, 0.34) 100%)',
                 boxShadow: isDark
-                  ? 'inset 0 0 90px rgba(14, 165, 233, 0.12)'
-                  : 'inset 0 0 85px rgba(224, 242, 254, 0.65)',
+                  ? 'inset 0 0 96px rgba(14, 165, 233, 0.16)'
+                  : 'inset 0 0 90px rgba(186, 230, 253, 0.72)',
               }}
             />
           )}
@@ -675,7 +816,7 @@ export function SeasonEffects() {
           {siteStyle === 'halloween' && (
             <>
               {/* Two slow horizontal fog layers */}
-              <div className="fixed inset-0 z-[1] overflow-hidden pointer-events-none">
+              <div className="fixed inset-0 z-[var(--z-content)] overflow-hidden pointer-events-none">
                 <div
                   className={`absolute -inset-x-[12%] bottom-0 h-[48vh] opacity-65 ${
                     shouldReduceMotion ? '' : 'halloween-fog-a'
@@ -710,10 +851,10 @@ export function SeasonEffects() {
               </div>
 
               {/* Ultra-subtle corner cobwebs */}
-              <div className="fixed top-0 left-0 z-[1] text-slate-300 opacity-[0.14] pointer-events-none">
+              <div className="fixed top-0 left-0 z-[var(--z-content)] text-slate-300 opacity-[0.14] pointer-events-none">
                 <SubtleCobwebSvg />
               </div>
-              <div className="fixed top-0 right-0 z-[1] text-slate-300 opacity-[0.14] pointer-events-none">
+              <div className="fixed top-0 right-0 z-[var(--z-content)] text-slate-300 opacity-[0.14] pointer-events-none">
                 <SubtleCobwebSvg flip />
               </div>
 
@@ -724,7 +865,7 @@ export function SeasonEffects() {
 
           {/* SUMMER DECOR: Breathing Top-Right Sun Bloom, Slow 120s Conic Rays <= 0.08, Large Bokeh */}
           {siteStyle === 'summer' && (
-            <div className="fixed inset-0 z-[1] overflow-hidden pointer-events-none">
+            <div className="fixed inset-0 z-[var(--z-content)] overflow-hidden pointer-events-none">
               {/* Soft breathing sun bloom top-right */}
               <div
                 className={`absolute -top-24 -right-24 w-[420px] h-[420px] sm:w-[540px] sm:h-[540px] rounded-full ${
@@ -781,7 +922,7 @@ export function SeasonEffects() {
           {/* SPRING DECOR: Soft Light Pink-White Mist Haze Along the Top */}
           {siteStyle === 'spring' && (
             <div
-              className="fixed inset-x-0 top-0 h-56 z-[1] pointer-events-none"
+              className="fixed inset-x-0 top-0 h-56 z-[var(--z-content)] pointer-events-none"
               style={{
                 background: isDark
                   ? 'linear-gradient(180deg, rgba(244, 114, 182, 0.14) 0%, rgba(251, 207, 232, 0.05) 55%, transparent 100%)'

@@ -50,15 +50,17 @@ import {getRemainingListingDays, isProductExpired, mapFirestoreProduct} from '..
 export function ProductDetailPage() {
   const {id} = useParams<{id: string}>();
   const navigate = useNavigate();
-  const {user, openAuthModal} = useAuth();
-  const {addItem, flyToCart} = useCart();
+  const {user, authReady, isAdmin, openAuthModal} = useAuth();
+  const {isInCart, toggleItem, addItem, flyToCart} = useCart();
   const canHover = useCanHover();
   const shouldReduceMotion = useReducedMotion();
 
   const [product, setProduct] = useState<Product | null>(null);
+  const [fullPhotos, setFullPhotos] = useState<string[] | null>(null);
   const [related, setRelated] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [activeImageIdx, setActiveImageIdx] = useState(0);
@@ -67,17 +69,18 @@ export function ProductDetailPage() {
   const [qtyDirection, setQtyDirection] = useState<'up' | 'down'>('up');
   const [qtyPulse, setQtyPulse] = useState<{minus: number; plus: number}>({minus: 0, plus: 0});
   const [limitShakeTick, setLimitShakeTick] = useState(0);
-  const [addedFeedback, setAddedFeedback] = useState(false);
 
   const mainGalleryRef = useRef<HTMLDivElement>(null);
   const chatBtnRef = useRef<HTMLDivElement>(null);
   const chatInView = useInView(chatBtnRef, {amount: 0.3});
 
   const loadProduct = useCallback(async () => {
-    if (!id) return;
+    if (!id || !authReady) return;
     setLoading(true);
     setNotFound(false);
+    setUnavailable(false);
     setError(null);
+    setFullPhotos(null);
     setActiveImageIdx(0);
     setFailedImages({});
     setQuantity(1);
@@ -92,35 +95,78 @@ export function ProductDetailPage() {
       }
 
       const loadedProduct = mapFirestoreProduct(snap.id, snap.data());
-      if (loadedProduct.is_active === false || isProductExpired(loadedProduct)) {
-        setNotFound(true);
+      const isPubliclyVisible =
+        loadedProduct.is_active !== false &&
+        loadedProduct.status !== 'unpublished' &&
+        !isProductExpired(loadedProduct);
+
+      if (!isPubliclyVisible && !isAdmin) {
+        setUnavailable(true);
         setProduct(null);
         return;
       }
 
       setProduct(loadedProduct);
 
-      try {
-        const relatedQuery = query(
+      const loadPhotosPromise = getDocs(
+        query(collection(db, 'products', id, 'photos'), limit(25)),
+      )
+        .then((photosSnap) => {
+          const orderedUrls = photosSnap.docs
+            .map((pDoc) => {
+              const pData = pDoc.data();
+              return {
+                order: typeof pData.order === 'number' ? pData.order : Number.MAX_SAFE_INTEGER,
+                url: sanitizeImageUrl(typeof pData.url === 'string' ? pData.url : undefined),
+              };
+            })
+            .filter((entry): entry is {order: number; url: string} => Boolean(entry.url))
+            .sort((a, b) => a.order - b.order)
+            .map((entry) => entry.url);
+          setFullPhotos(orderedUrls);
+          setActiveImageIdx(0);
+          setFailedImages({});
+        })
+        .catch(() => {
+          setFullPhotos([]);
+        });
+
+      const loadRelatedPromise = getDocs(
+        query(
           collection(db, 'products'),
           where('is_active', '==', true),
           limit(24),
-        );
-        const relatedSnap = await getDocs(relatedQuery);
-        const rel = relatedSnap.docs
-          .map((d) => mapFirestoreProduct(d.id, d.data()))
-          .filter(
-            (p) =>
-              p.id !== loadedProduct.id &&
-              p.categoryId === loadedProduct.categoryId &&
-              !isProductExpired(p),
-          )
-          .slice(0, 4);
-        setRelated(rel);
-      } catch {
-        setRelated([]);
-      }
+        ),
+      )
+        .then((relatedSnap) => {
+          const rel = relatedSnap.docs
+            .map((d) => mapFirestoreProduct(d.id, d.data()))
+            .filter(
+              (p) =>
+                p.id !== loadedProduct.id &&
+                p.categoryId === loadedProduct.categoryId &&
+                p.is_active !== false &&
+                p.status !== 'unpublished' &&
+                !isProductExpired(p),
+            )
+            .slice(0, 4);
+          setRelated(rel);
+        })
+        .catch(() => {
+          setRelated([]);
+        });
+
+      void Promise.all([loadPhotosPromise, loadRelatedPromise]);
     } catch (err) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as {code?: unknown}).code ?? '')
+          : '';
+      if (errCode.includes('permission-denied')) {
+        setUnavailable(true);
+        setProduct(null);
+        return;
+      }
       setError('Не удалось загрузить информацию о товаре');
       try {
         handleFirestoreError(err, OperationType.GET, docPath);
@@ -130,13 +176,13 @@ export function ProductDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, authReady, isAdmin]);
 
   useEffect(() => {
     void loadProduct();
   }, [loadProduct]);
 
-  if (loading || notFound || !product || error) {
+  if (loading || notFound || unavailable || !product || error) {
     return (
       <AnimatePresence mode="wait" initial={false}>
         {loading ? (
@@ -167,6 +213,23 @@ export function ProductDetailPage() {
               onAction={() => void loadProduct()}
             />
           </motion.div>
+        ) : unavailable ? (
+          <motion.div
+            key="detail-unavailable"
+            variants={fadeIn}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-12"
+          >
+            <EmptyState
+              icon="box"
+              title="Объявление недоступно"
+              description="Это объявление было снято с публикации или временно недоступно."
+              actionLabel="Вернуться в каталог"
+              actionTo="/catalog"
+            />
+          </motion.div>
         ) : (
           <motion.div
             key="detail-notfound"
@@ -189,27 +252,40 @@ export function ProductDetailPage() {
     );
   }
 
-  const galleryRaw = [
-    ...(product.imageUrl ? [product.imageUrl] : []),
+  const fallbackGalleryRaw = [
+    ...(Array.isArray(product.photos) && product.photos.length > 0
+      ? product.photos
+      : product.thumb
+        ? [product.thumb]
+        : product.imageUrl
+          ? [product.imageUrl]
+          : []),
     ...(Array.isArray(product.gallery) ? product.gallery : []),
   ];
+  const galleryRaw =
+    fullPhotos && fullPhotos.length > 0
+      ? [...fullPhotos, ...(Array.isArray(product.gallery) ? product.gallery : [])]
+      : fallbackGalleryRaw;
   const uniqueImages = Array.from(
     new Set(galleryRaw.map((u) => sanitizeImageUrl(u)).filter((u): u is string => Boolean(u))),
   );
-  const currentImg = uniqueImages[activeImageIdx];
+  const currentImg = uniqueImages[activeImageIdx] ?? uniqueImages[0];
   const inStock = product.stock > 0;
+  const inCart = isInCart(product.id);
 
   const handleAddToCart = () => {
     if (!inStock) return;
-    addItem(product, quantity);
-    flyToCart(currentImg, mainGalleryRef.current);
-    setAddedFeedback(true);
-    window.setTimeout(() => setAddedFeedback(false), 1500);
+    const result = toggleItem(product, quantity);
+    if (result === 'added') {
+      flyToCart(currentImg, mainGalleryRef.current, product.id);
+    }
   };
 
   const handleBuyNow = () => {
     if (!inStock) return;
-    addItem(product, quantity);
+    if (!inCart) {
+      addItem(product, quantity);
+    }
     navigate('/cart');
   };
 
@@ -327,7 +403,7 @@ export function ProductDetailPage() {
                   whileHover={canHover ? {scale: 1.05} : undefined}
                   whileTap={{scale: 0.96}}
                   transition={SPRINGS.snappy}
-                  className={`aspect-[4/3] rounded-xl overflow-hidden border-2 bg-slate-50 dark:bg-slate-800 transition-all cursor-pointer ${
+                  className={`aspect-[4/3] rounded-xl overflow-hidden border-2 bg-slate-50 dark:bg-slate-800 flex items-center justify-center transition-all cursor-pointer ${
                     idx === activeImageIdx
                       ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/40 ring-offset-2 dark:ring-offset-[#0B1120]'
                       : 'border-slate-200 dark:border-slate-700 [@media(hover:hover)]:hover:border-slate-300 dark:[@media(hover:hover)]:hover:border-slate-600'
@@ -337,6 +413,7 @@ export function ProductDetailPage() {
                     src={img}
                     alt={`${product.title} — фото ${idx + 1}`}
                     referrerPolicy="no-referrer"
+                    fallback={<Package className="w-6 h-6 text-slate-400" aria-hidden="true" />}
                     className="w-full h-full object-cover"
                   />
                 </motion.button>
@@ -477,40 +554,42 @@ export function ProductDetailPage() {
                   type="button"
                   onClick={handleAddToCart}
                   disabled={!inStock}
-                  className={`flex-1 inline-flex items-center justify-center gap-2 rounded-full px-6 py-3.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+                  aria-pressed={inStock ? inCart : undefined}
+                  whileTap={inStock && !shouldReduceMotion ? tapScale : undefined}
+                  className={`flex-1 min-w-[164px] inline-flex items-center justify-center gap-2 rounded-full px-6 py-3.5 text-sm font-semibold transition-colors whitespace-nowrap ${
                     !inStock
                       ? 'bg-red-600 text-white cursor-not-allowed'
-                      : addedFeedback
-                        ? 'bg-emerald-600 text-white cursor-pointer'
+                      : inCart
+                        ? 'bg-emerald-600 [@media(hover:hover)]:hover:bg-emerald-700 text-white cursor-pointer'
                         : 'bg-[var(--brand-solid)] [@media(hover:hover)]:hover:bg-[var(--brand-solid-hover)] text-white cursor-pointer'
                   }`}
                 >
                   <AnimatePresence mode="wait" initial={false}>
                     {!inStock ? (
                       <span key="soldout">Распродано</span>
-                    ) : addedFeedback ? (
+                    ) : inCart ? (
                       <motion.span
-                        key="added"
-                        initial={{scale: 0.85, opacity: 0}}
+                        key="in-cart"
+                        initial={shouldReduceMotion ? {opacity: 0} : {scale: 0.88, opacity: 0}}
                         animate={{scale: 1, opacity: 1}}
-                        exit={{scale: 0.85, opacity: 0}}
-                        transition={{duration: 0.16}}
-                        className="inline-flex items-center gap-2"
+                        exit={shouldReduceMotion ? {opacity: 0} : {scale: 0.88, opacity: 0}}
+                        transition={{duration: shouldReduceMotion ? 0 : 0.14, ease: EASE_SMOOTH}}
+                        className="inline-flex items-center justify-center gap-2 min-w-[106px]"
                       >
-                        <Check className="w-4 h-4" aria-hidden="true" />
-                        <span>Добавлено в корзину</span>
+                        <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>В корзине</span>
                       </motion.span>
                     ) : (
                       <motion.span
                         key="add"
-                        initial={{scale: 0.9, opacity: 0}}
+                        initial={shouldReduceMotion ? {opacity: 0} : {scale: 0.9, opacity: 0}}
                         animate={{scale: 1, opacity: 1}}
-                        exit={{scale: 0.9, opacity: 0}}
-                        transition={{duration: 0.16}}
-                        className="inline-flex items-center gap-2"
+                        exit={shouldReduceMotion ? {opacity: 0} : {scale: 0.9, opacity: 0}}
+                        transition={{duration: shouldReduceMotion ? 0 : 0.14, ease: EASE_SMOOTH}}
+                        className="inline-flex items-center justify-center gap-2 min-w-[106px]"
                       >
-                        <ShoppingCart className="w-4 h-4" aria-hidden="true" />
-                        <span>Добавить в корзину</span>
+                        <ShoppingCart className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>В корзину</span>
                       </motion.span>
                     )}
                   </AnimatePresence>
@@ -520,7 +599,7 @@ export function ProductDetailPage() {
                   <MotionButton
                     type="button"
                     onClick={handleBuyNow}
-                    className="rounded-full border border-[var(--brand)] bg-white dark:bg-transparent [@media(hover:hover)]:hover:bg-[var(--brand-soft)] text-[var(--brand)] font-semibold text-sm px-6 py-3.5 transition-colors whitespace-nowrap cursor-pointer"
+                    className="shrink-0 rounded-full border border-[var(--brand)] bg-white dark:bg-transparent [@media(hover:hover)]:hover:bg-[var(--brand-soft)] text-[var(--brand)] font-semibold text-sm px-6 py-3.5 transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Купить сейчас
                   </MotionButton>
@@ -655,7 +734,7 @@ export function ProductDetailPage() {
           />
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5">
             {related.map((item) => (
-              <motion.div key={item.id} variants={staggerItem}>
+              <motion.div key={item.id} variants={staggerItem} className="h-full">
                 <ProductCard product={item} />
               </motion.div>
             ))}

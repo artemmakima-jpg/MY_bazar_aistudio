@@ -1,6 +1,6 @@
 import {Check, Copy} from 'lucide-react';
 import {AnimatePresence, motion, useReducedMotion, useScroll, useSpring, type HTMLMotionProps} from 'motion/react';
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
 import {
   EASE_SMOOTH,
   SPRINGS,
@@ -10,6 +10,7 @@ import {
   tooltipReveal,
   useCanHover,
 } from '../lib/motion';
+import {OverlayPortal} from './OverlayPortal';
 
 export function MotionButton({
   children,
@@ -20,12 +21,13 @@ export function MotionButton({
   ...rest
 }: HTMLMotionProps<'button'>) {
   const canHover = useCanHover();
+  const shouldReduceMotion = useReducedMotion();
   return (
     <motion.button
       disabled={disabled}
-      whileHover={disabled ? undefined : (whileHover ?? hoverButton(canHover))}
-      whileTap={disabled ? undefined : (whileTap ?? tapScale)}
-      transition={transition ?? SPRINGS.snappy}
+      whileHover={disabled || shouldReduceMotion ? undefined : (whileHover ?? hoverButton(canHover))}
+      whileTap={disabled || shouldReduceMotion ? undefined : (whileTap ?? tapScale)}
+      transition={shouldReduceMotion ? {duration: 0} : (transition ?? SPRINGS.snappy)}
       {...rest}
     >
       {children}
@@ -69,18 +71,25 @@ export function FadeImage({
   onError,
   alt,
   src,
+  fallback,
   ...rest
-}: HTMLMotionProps<'img'>) {
+}: HTMLMotionProps<'img'> & {fallback?: ReactNode}) {
   const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
     setLoaded(false);
+    setFailed(false);
     const el = imgRef.current;
     if (el && el.complete && el.naturalWidth > 0) {
       setLoaded(true);
     }
   }, [src]);
+
+  if (failed && fallback !== undefined) {
+    return <>{fallback}</>;
+  }
 
   return (
     <motion.img
@@ -95,6 +104,7 @@ export function FadeImage({
         onLoad?.(e);
       }}
       onError={(e) => {
+        setFailed(true);
         setLoaded(true);
         onError?.(e);
       }}
@@ -229,9 +239,53 @@ export function MotionTooltip({
 }) {
   const canHover = useCanHover();
   const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{top: number; left: number} | null>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const tooltipRef = useRef<HTMLSpanElement>(null);
+
+  const updateCoords = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+
+    const rect = trigger.getBoundingClientRect();
+    const tipW = tooltipRef.current?.offsetWidth ?? 120;
+    const tipH = tooltipRef.current?.offsetHeight ?? 26;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const gap = 8;
+
+    let placement = position;
+    if (placement === 'top' && rect.top - gap - tipH < margin) {
+      placement = 'bottom';
+    } else if (placement === 'bottom' && rect.bottom + gap + tipH > vh - margin) {
+      placement = 'top';
+    }
+
+    const top = placement === 'top' ? rect.top - tipH - gap : rect.bottom + gap;
+    const left = Math.max(margin, Math.min(rect.left + rect.width / 2 - tipW / 2, vw - tipW - margin));
+
+    setCoords({top, left});
+  }, [position]);
+
+  useLayoutEffect(() => {
+    if (!open || !content) {
+      setCoords(null);
+      return;
+    }
+    updateCoords();
+    const onViewportChange = () => updateCoords();
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [open, content, updateCoords]);
 
   return (
     <div
+      ref={triggerRef}
       className="relative inline-flex"
       onMouseEnter={() => canHover && setOpen(true)}
       onMouseLeave={() => setOpen(false)}
@@ -239,22 +293,28 @@ export function MotionTooltip({
       onBlurCapture={() => setOpen(false)}
     >
       {children}
-      <AnimatePresence>
-        {open && content && (
-          <motion.span
-            role="tooltip"
-            variants={tooltipReveal}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-50 whitespace-nowrap rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-[11px] font-medium px-2.5 py-1 shadow-md ${
-              position === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'
-            }`}
-          >
-            {content}
-          </motion.span>
-        )}
-      </AnimatePresence>
+      <OverlayPortal>
+        <AnimatePresence>
+          {open && content && (
+            <motion.span
+              ref={tooltipRef}
+              role="tooltip"
+              variants={tooltipReveal}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              style={{
+                position: 'fixed',
+                top: coords?.top ?? -9999,
+                left: coords?.left ?? -9999,
+              }}
+              className="pointer-events-none z-[var(--z-popover)] whitespace-nowrap rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-[11px] font-medium px-2.5 py-1 shadow-md"
+            >
+              {content}
+            </motion.span>
+          )}
+        </AnimatePresence>
+      </OverlayPortal>
     </div>
   );
 }
@@ -343,10 +403,12 @@ export function ReadingProgressBar() {
   if (shouldReduceMotion) return null;
 
   return (
-    <motion.div
-      aria-hidden="true"
-      style={{scaleX, transformOrigin: 'left'}}
-      className="fixed top-0 inset-x-0 z-50 h-[2.5px] bg-[var(--brand)] pointer-events-none"
-    />
+    <OverlayPortal>
+      <motion.div
+        aria-hidden="true"
+        style={{scaleX, transformOrigin: 'left'}}
+        className="fixed top-0 inset-x-0 z-[var(--z-header)] h-[2.5px] bg-[var(--brand)] pointer-events-none"
+      />
+    </OverlayPortal>
   );
 }

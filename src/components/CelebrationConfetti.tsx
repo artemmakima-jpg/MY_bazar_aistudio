@@ -187,7 +187,7 @@ export function CelebrationConfetti() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="fixed inset-0 pointer-events-none z-50"
+      className="fixed inset-0 pointer-events-none z-[1]"
     />
   );
 }

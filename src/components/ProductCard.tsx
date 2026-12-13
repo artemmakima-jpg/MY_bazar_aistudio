@@ -1,9 +1,10 @@
 import {Check, Package, ShoppingCart} from 'lucide-react';
 import {AnimatePresence, motion, useReducedMotion} from 'motion/react';
-import {useEffect, useRef, useState} from 'react';
+import {useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {useCart} from '../context/CartContext';
 import {useFavorites} from '../context/FavoritesContext';
+import {useTheme} from '../context/ThemeContext';
 import {
   EASE_SMOOTH,
   SPRINGS,
@@ -17,46 +18,32 @@ import {FavoriteButton} from './FavoriteButton';
 import {FadeImage, MotionButton} from './MotionPrimitives';
 
 export function ProductCard({product}: {product: Product}) {
-  const {addItem, flyToCart} = useCart();
+  const {isInCart, toggleItem, flyToCart} = useCart();
   const {isFavorite} = useFavorites();
+  const {siteStyle} = useTheme();
   const canHover = useCanHover();
   const shouldReduceMotion = useReducedMotion();
 
   const [imgFailed, setImgFailed] = useState(false);
-  const [justAdded, setJustAdded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focusedInside, setFocusedInside] = useState(false);
 
   const imageBoxRef = useRef<HTMLDivElement>(null);
-  const timerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const safeImage = sanitizeImageUrl(product.imageUrl);
+  const safeImage = sanitizeImageUrl(product.thumb || product.imageUrl);
   const inStock = product.stock > 0;
+  const inCart = isInCart(product.id);
   const liked = isFavorite(product.id);
   const isActiveHover = (canHover && hovered) || focusedInside;
 
-  const handleAdd = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleToggleCart = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     if (!inStock) return;
-    addItem(product, 1);
-    flyToCart(safeImage, imageBoxRef.current);
-    setJustAdded(true);
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
+    const result = toggleItem(product, 1);
+    if (result === 'added') {
+      flyToCart(safeImage, imageBoxRef.current, product.id);
     }
-    timerRef.current = window.setTimeout(() => {
-      setJustAdded(false);
-      timerRef.current = null;
-    }, 1500);
   };
 
   return (
@@ -72,16 +59,41 @@ export function ProductCard({product}: {product: Product}) {
       whileHover={hoverCard(canHover)}
       whileTap={{scale: 0.98}}
       transition={SPRINGS.snappy}
-      className="season-card group flex flex-col h-full rounded-2xl border overflow-hidden transition-shadow duration-200 [@media(hover:hover)]:hover:shadow-lg dark:[@media(hover:hover)]:hover:shadow-black/40"
+      className={`season-card card-focus-shell ${
+        siteStyle === 'winter' ? 'product-card-winter' : ''
+      } relative cursor-pointer group flex flex-col h-full rounded-2xl border overflow-hidden transition-shadow duration-200 [@media(hover:hover)]:hover:shadow-lg dark:[@media(hover:hover)]:hover:shadow-black/40`}
     >
+      {/* Uneven Organic Snow Cap on Product Card Top Edge */}
+      {siteStyle === 'winter' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute inset-x-0 top-0 h-4 sm:h-[18px] z-[8] overflow-hidden"
+        >
+          <svg
+            viewBox="0 0 320 20"
+            preserveAspectRatio="none"
+            className="w-full h-full drop-shadow-[0_2px_4px_rgba(3,105,161,0.18)]"
+            fill="none"
+          >
+            <path
+              d="M0 0 L320 0 L320 7 C298 11 278 5 256 10 C230 16 205 6 178 14 C152 20 126 7 96 13 C68 18 42 8 18 14 C9 16 4 13 0 11 Z"
+              className="fill-white dark:fill-sky-100/90"
+            />
+            <path
+              d="M0 11 C4 13 9 16 18 14 C42 8 68 18 96 13 C126 7 152 20 178 14 C205 6 230 16 256 10 C278 5 298 11 320 7"
+              stroke="#7DD3FC"
+              strokeOpacity="0.82"
+              strokeWidth="1.6"
+            />
+          </svg>
+        </div>
+      )}
+
       <div
         ref={imageBoxRef}
         className="relative aspect-[4/3] w-full bg-slate-50 dark:bg-slate-800/60 overflow-hidden"
       >
-        <Link
-          to={`/product/${encodeURIComponent(product.id)}`}
-          className="h-full w-full flex items-center justify-center"
-        >
+        <div className="h-full w-full flex items-center justify-center">
           {safeImage && !imgFailed ? (
             <motion.div
               animate={shouldReduceMotion ? undefined : {scale: canHover && hovered ? 1.05 : 1}}
@@ -104,7 +116,7 @@ export function ProductCard({product}: {product: Product}) {
               </span>
             </div>
           )}
-        </Link>
+        </div>
 
         <motion.div
           initial={false}
@@ -112,6 +124,7 @@ export function ProductCard({product}: {product: Product}) {
             opacity: !canHover || isActiveHover || liked ? 1 : 0,
           }}
           transition={{duration: 0.18}}
+          onClick={(e) => e.stopPropagation()}
           className="absolute top-2.5 right-2.5 z-10"
         >
           <FavoriteButton
@@ -145,7 +158,7 @@ export function ProductCard({product}: {product: Product}) {
 
         <Link
           to={`/product/${encodeURIComponent(product.id)}`}
-          className="mt-1.5 font-display text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 [@media(hover:hover)]:hover:text-[var(--brand)] transition-colors"
+          className="card-stretched-link mt-1.5 font-display text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 [@media(hover:hover)]:hover:text-[var(--brand)] [@media(hover:hover)]:group-hover:text-[var(--brand)] transition-colors after:absolute after:inset-0 after:z-[1] after:content-[''] after:rounded-2xl"
         >
           {product.title}
         </Link>
@@ -194,51 +207,55 @@ export function ProductCard({product}: {product: Product}) {
             )}
           </div>
 
-          <div className="mt-3 min-h-[38px]">
+          <div
+            className="relative z-10 mt-3 min-h-[38px]"
+            onClick={(e) => e.stopPropagation()}
+          >
             <motion.div
               initial={false}
               animate={{
-                opacity: !canHover || !inStock || isActiveHover || justAdded ? 1 : 0,
-                y: !canHover || !inStock || isActiveHover || justAdded ? 0 : 10,
+                opacity: !canHover || !inStock || isActiveHover || inCart ? 1 : 0,
+                y: shouldReduceMotion || !canHover || !inStock || isActiveHover || inCart ? 0 : 10,
               }}
-              transition={{duration: 0.2, ease: EASE_SMOOTH}}
+              transition={{duration: shouldReduceMotion ? 0 : 0.2, ease: EASE_SMOOTH}}
             >
               <MotionButton
                 type="button"
-                onClick={handleAdd}
+                onClick={handleToggleCart}
                 disabled={!inStock}
-                whileTap={inStock ? tapScale : undefined}
+                aria-pressed={inStock ? inCart : undefined}
+                whileTap={inStock && !shouldReduceMotion ? tapScale : undefined}
                 className={`w-full inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   !inStock
                     ? 'bg-red-600 text-white cursor-not-allowed'
-                    : justAdded
-                      ? 'bg-emerald-600 text-white cursor-pointer'
+                    : inCart
+                      ? 'bg-emerald-600 [@media(hover:hover)]:hover:bg-emerald-700 text-white cursor-pointer'
                       : 'bg-[var(--brand-solid)] text-white [@media(hover:hover)]:hover:bg-[var(--brand-solid-hover)] cursor-pointer'
                 }`}
               >
                 <AnimatePresence mode="wait" initial={false}>
                   {!inStock ? (
                     <span key="soldout">Распродано</span>
-                  ) : justAdded ? (
+                  ) : inCart ? (
                     <motion.span
-                      key="added"
-                      initial={shouldReduceMotion ? {opacity: 0} : {scale: 0.85, opacity: 0}}
+                      key="in-cart"
+                      initial={shouldReduceMotion ? {opacity: 0} : {scale: 0.88, opacity: 0}}
                       animate={{scale: 1, opacity: 1}}
-                      exit={{scale: 0.85, opacity: 0}}
-                      transition={{duration: 0.16}}
-                      className="inline-flex items-center gap-1.5"
+                      exit={shouldReduceMotion ? {opacity: 0} : {scale: 0.88, opacity: 0}}
+                      transition={{duration: shouldReduceMotion ? 0 : 0.14, ease: EASE_SMOOTH}}
+                      className="inline-flex items-center justify-center gap-1.5"
                     >
                       <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>Добавлено</span>
+                      <span>В корзине</span>
                     </motion.span>
                   ) : (
                     <motion.span
                       key="add"
                       initial={shouldReduceMotion ? {opacity: 0} : {scale: 0.9, opacity: 0}}
                       animate={{scale: 1, opacity: 1}}
-                      exit={{scale: 0.9, opacity: 0}}
-                      transition={{duration: 0.16}}
-                      className="inline-flex items-center gap-1.5"
+                      exit={shouldReduceMotion ? {opacity: 0} : {scale: 0.9, opacity: 0}}
+                      transition={{duration: shouldReduceMotion ? 0 : 0.14, ease: EASE_SMOOTH}}
+                      className="inline-flex items-center justify-center gap-1.5"
                     >
                       <ShoppingCart className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>В корзину</span>

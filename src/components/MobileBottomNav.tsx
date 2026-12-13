@@ -1,19 +1,30 @@
 import {Heart, Home, Info, LayoutGrid, ShoppingBag} from 'lucide-react';
 import {AnimatePresence, motion, useReducedMotion} from 'motion/react';
+import {useState} from 'react';
 import {NavLink} from 'react-router-dom';
 import {useCart} from '../context/CartContext';
 import {useFavorites} from '../context/FavoritesContext';
-import {SPRINGS} from '../lib/motion';
+import {EASE_SMOOTH, SPRINGS} from '../lib/motion';
 
 export function MobileBottomNav() {
   const {totalCount, cartPulseTick} = useCart();
   const {favoritesCount} = useFavorites();
   const shouldReduceMotion = useReducedMotion();
 
+  const [prevCount, setPrevCount] = useState(totalCount);
+  const [countDir, setCountDir] = useState<1 | -1>(1);
+  const [countSeq, setCountSeq] = useState(0);
+
+  if (totalCount !== prevCount) {
+    setCountDir(totalCount > prevCount ? 1 : -1);
+    setPrevCount(totalCount);
+    setCountSeq((s) => s + 1);
+  }
+
   return (
     <nav
       aria-label="Нижняя навигация"
-      className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 season-header-scrolled border-t grid grid-cols-5"
+      className="md:hidden fixed bottom-0 inset-x-0 z-[var(--z-header)] h-16 season-header-scrolled border-t grid grid-cols-5 pr-[var(--scrollbar-compensation,0px)]"
     >
       <NavLink
         to="/"
@@ -132,17 +143,42 @@ export function MobileBottomNav() {
               >
                 <ShoppingBag className="w-5 h-5" aria-hidden="true" />
               </motion.span>
-              <AnimatePresence>
+              <AnimatePresence initial={false}>
                 {totalCount > 0 && (
                   <motion.span
-                    key={totalCount}
+                    key="mobile-cart-badge"
                     initial={shouldReduceMotion ? {opacity: 0} : {scale: 0, opacity: 0}}
                     animate={{scale: 1, opacity: 1}}
-                    exit={{scale: 0, opacity: 0}}
-                    transition={SPRINGS.bouncy}
-                    className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-solid)] text-white text-[10px] font-bold flex items-center justify-center tabular-nums"
+                    exit={shouldReduceMotion ? {opacity: 0} : {scale: 0, opacity: 0}}
+                    transition={shouldReduceMotion ? {duration: 0} : SPRINGS.bouncy}
+                    className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-solid)] text-white text-[10px] font-bold flex items-center justify-center tabular-nums overflow-hidden"
                   >
-                    {totalCount > 99 ? '99+' : totalCount}
+                    <AnimatePresence mode="popLayout" initial={false} custom={countDir}>
+                      <motion.span
+                        key={countSeq}
+                        custom={countDir}
+                        variants={{
+                          enter: (dir: 1 | -1) =>
+                            shouldReduceMotion
+                              ? {opacity: 0}
+                              : {y: dir > 0 ? 7 : -7, scale: 0.85, opacity: 0},
+                          center: {y: 0, scale: 1, opacity: 1},
+                          exit: (dir: 1 | -1) =>
+                            shouldReduceMotion
+                              ? {opacity: 0}
+                              : {y: dir > 0 ? -7 : 7, scale: 0.85, opacity: 0},
+                        }}
+                        initial="enter"
+                        animate="center"
+                        exit="exit"
+                        transition={
+                          shouldReduceMotion ? {duration: 0} : {duration: 0.18, ease: EASE_SMOOTH}
+                        }
+                        className="inline-block leading-none"
+                      >
+                        {totalCount > 99 ? '99+' : totalCount}
+                      </motion.span>
+                    </AnimatePresence>
                   </motion.span>
                 )}
               </AnimatePresence>
