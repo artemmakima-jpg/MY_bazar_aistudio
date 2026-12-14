@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || !process.env.NODE_ENV || process.env.NODE_ENV !== 'development';
 
 async function startServer() {
   const app = express();
@@ -32,7 +32,10 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexPath = path.resolve(distDir, 'index.html');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({error: 'Not found'});
+      }
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
