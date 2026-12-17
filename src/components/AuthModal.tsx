@@ -264,6 +264,7 @@ export function AuthModal() {
                         <input
                           id="auth-nickname"
                           type="text"
+                          autoComplete="nickname"
                           required
                           minLength={2}
                           maxLength={40}
@@ -308,6 +309,11 @@ export function AuthModal() {
                       <input
                         id="auth-email"
                         type="email"
+                        inputMode="email"
+                        autoComplete="email"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         required
                         value={email}
                         onFocus={() => setFocusedField('email')}
@@ -349,6 +355,7 @@ export function AuthModal() {
                       <input
                         id="auth-password"
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete={tab === 'register' ? 'new-password' : 'current-password'}
                         required
                         minLength={6}
                         maxLength={128}

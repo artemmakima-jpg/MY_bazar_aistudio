@@ -1272,7 +1272,102 @@ export function Header() {
                   </button>
                 </div>
 
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4">
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-4">
+                  {!user ? (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3 space-y-2">
+                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Аккаунт MyBazar
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileDrawerOpen(false);
+                            openAuthModal('login');
+                          }}
+                          className="rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111827] py-2 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+                        >
+                          Войти
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileDrawerOpen(false);
+                            openAuthModal('register');
+                          }}
+                          className="rounded-full bg-[var(--brand-solid)] text-white py-2 px-3 text-xs font-semibold cursor-pointer"
+                        >
+                          Регистрация
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3 space-y-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {user.photoURL ? (
+                          <img
+                            src={user.photoURL}
+                            alt={user.displayName || 'Профиль'}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-full object-cover shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-white dark:bg-slate-800 flex items-center justify-center text-[var(--brand)] shrink-0">
+                            <User className="w-4 h-4" aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {user.displayName || 'Пользователь'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {isOwner ? 'Владелец · ' : isAdmin ? 'Админ · ' : ''}
+                            {user.email}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Link
+                          to="/my-listings"
+                          onClick={() => setMobileDrawerOpen(false)}
+                          className="flex items-center gap-2 rounded-lg px-2 py-1.5 active:bg-[var(--brand-soft)]"
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                          <span>Мои объявления</span>
+                        </Link>
+                        <Link
+                          to="/checkout"
+                          onClick={() => setMobileDrawerOpen(false)}
+                          className="flex items-center gap-2 rounded-lg px-2 py-1.5 active:bg-[var(--brand-soft)]"
+                        >
+                          <CreditCard className="w-3.5 h-3.5 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                          <span>Платежи и заказы</span>
+                        </Link>
+                        {isAdmin && (
+                          <Link
+                            to="/admin"
+                            onClick={() => setMobileDrawerOpen(false)}
+                            className="flex items-center gap-2 rounded-lg px-2 py-1.5 active:bg-[var(--brand-soft)]"
+                          >
+                            <Shield className="w-3.5 h-3.5 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                            <span>Админ-панель</span>
+                          </Link>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileDrawerOpen(false);
+                            void signOutUser();
+                          }}
+                          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-600 dark:text-red-400 active:bg-red-50 dark:active:bg-red-950/40 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Выйти</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <motion.div
                     variants={stagger(0.04, 0.06)}
                     initial="hidden"

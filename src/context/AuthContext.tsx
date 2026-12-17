@@ -1,8 +1,10 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -55,6 +57,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isEmbeddedIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 function translateFirebaseAuthError(err: unknown): string {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -62,6 +72,10 @@ function translateFirebaseAuthError(err: unknown): string {
       : '';
   const msg = err instanceof Error ? err.message : '';
 
+  if (code.includes('unauthorized-domain') || msg.includes('unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return `Домен «${host || 'текущий сайт'}» ещё не добавлен в Firebase (Authentication → Settings → Authorized domains). Добавьте его в консоли Firebase для входа на этом адресе.`;
+  }
   if (code.includes('operation-not-allowed') || msg.includes('operation-not-allowed')) {
     return 'Вход по email и паролю ещё не включён в настройках Firebase (Authentication → Sign-in method → Email/Password). Войдите через Google или включите провайдер в консоли Firebase.';
   }
@@ -81,8 +95,20 @@ function translateFirebaseAuthError(err: unknown): string {
   ) {
     return 'Неверный email или пароль.';
   }
+  if (code.includes('account-exists-with-different-credential')) {
+    return 'Аккаунт с этим email уже зарегистрирован другим способом входа.';
+  }
   if (code.includes('too-many-requests')) {
     return 'Слишком много попыток входа. Попробуйте немного позже.';
+  }
+  if (code.includes('network-request-failed')) {
+    return 'Ошибка сети. Проверьте подключение к интернету и попробуйте снова.';
+  }
+  if (code.includes('popup-blocked')) {
+    return 'Браузер заблокировал всплывающее окно Google. Разрешите всплывающие окна или используйте вход по email и паролю.';
+  }
+  if (code.includes('operation-not-supported-in-this-environment')) {
+    return 'В этом встроенном браузере вход через Google ограничен. Откройте ссылку в обычном браузере (Chrome/Safari) или войдите по email и паролю.';
   }
   if (code.includes('popup-closed-by-user') || msg.includes('popup-closed-by-user')) {
     return 'Вход через Google отменён.';
@@ -176,12 +202,36 @@ export function AuthProvider({children}: {children: ReactNode}) {
   }, []);
 
   useEffect(() => {
+    let active = true;
+
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!active || !result?.user) return;
+        await syncUserProfile(result.user);
+        await resolveRole(result.user);
+        if (!active) return;
+        setAuthModalOpen(false);
+        const name =
+          result.user.displayName || result.user.email?.split('@')[0] || 'Пользователь';
+        setWelcomeName(name);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAuthError(translateFirebaseAuthError(err));
+      });
+
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
       setUser(nextUser);
       await resolveRole(nextUser);
-      setAuthReady(true);
+      if (active) {
+        setAuthReady(true);
+      }
     });
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [resolveRole]);
 
   const openAuthModal = useCallback((tab: AuthModalTab = 'register') => {
@@ -222,9 +272,10 @@ export function AuthProvider({children}: {children: ReactNode}) {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         if (cred.user) {
           await updateProfile(cred.user, {displayName: cleanNickname});
+          await cred.user.reload().catch(() => undefined);
           await syncUserProfile(cred.user, cleanNickname);
           await resolveRole(cred.user);
-          setUser({...cred.user, displayName: cleanNickname} as User);
+          setUser(auth.currentUser ?? cred.user);
           setAuthModalOpen(false);
           setWelcomeName(cleanNickname);
         }
@@ -285,6 +336,26 @@ export function AuthProvider({children}: {children: ReactNode}) {
       }
       return result.user ?? null;
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as {code?: unknown}).code ?? '')
+          : '';
+      const shouldFallbackToRedirect =
+        !isEmbeddedIframe() &&
+        (code.includes('popup-blocked') ||
+          code.includes('operation-not-supported-in-this-environment') ||
+          code.includes('web-storage-unsupported'));
+
+      if (shouldFallbackToRedirect) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return null;
+        } catch (redirectErr) {
+          setAuthError(translateFirebaseAuthError(redirectErr));
+          return null;
+        }
+      }
+
       setAuthError(translateFirebaseAuthError(err));
       return null;
     } finally {
