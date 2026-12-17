@@ -386,6 +386,22 @@ export function SellPage() {
         throw new Error('Не удалось сохранить объявление. Попробуйте ещё раз.');
       }
 
+      void (async () => {
+        try {
+          const idToken = await user.getIdToken();
+          await fetch('/api/notify/listing', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({productId}),
+          });
+        } catch {
+          // Non-blocking
+        }
+      })();
+
       pendingProductIdRef.current = null;
       setUploadProgress(100);
       try {
