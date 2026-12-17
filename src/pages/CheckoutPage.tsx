@@ -485,6 +485,22 @@ export function CheckoutPage() {
         });
       });
 
+      void (async () => {
+        try {
+          const idToken = await user.getIdToken();
+          await fetch('/api/notify/order', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({orderNumber}),
+          });
+        } catch {
+          // Non-blocking
+        }
+      })();
+
       try {
         const chatIds = await sendOrderChatNotifications({
           buyerUid: user.uid,
